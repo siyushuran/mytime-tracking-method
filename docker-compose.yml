@@ -1,0 +1,19 @@
+services:
+  mytime:
+    build: .
+    image: mytime:latest
+    container_name: mytime
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      TZ: Asia/Shanghai
+      ADDR: ":8080"
+      DATA_DIR: /data
+      # 固定密钥：重启后登录态不失效。改成你自己的随机串。
+      JWT_SECRET: ${JWT_SECRET:-please-change-me}
+      # 首个账号注册后自动关闭自助注册；需要开放时设为 true
+      ALLOW_REGISTER: "false"
+    volumes:
+      # NAS 上的持久化目录，按实际路径改左边
+      - ./data:/data

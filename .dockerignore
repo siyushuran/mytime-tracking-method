@@ -1,0 +1,14 @@
+node_modules
+web/node_modules
+web/.tmp
+web/dist
+internal/webui/dist
+data
+*.db
+*.db-shm
+*.db-wal
+.git
+.gitignore
+docs
+.claude
+.workbuddy

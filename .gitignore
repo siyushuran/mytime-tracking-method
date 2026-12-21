@@ -1,0 +1,11 @@
+node_modules/
+web/node_modules/
+web/.tmp/
+data/
+*.db
+*.db-shm
+*.db-wal
+.DS_Store
+/dist/
+.env
+.workbuddy/
