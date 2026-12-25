@@ -4,68 +4,111 @@ import Icon from '../components/Icon.vue'
 import TimerCard from '../components/TimerCard.vue'
 import RecordSheet from '../components/RecordSheet.vue'
 import { useDataStore } from '../stores/data'
+import { useTimerStore } from '../stores/timer'
 import { useToastStore } from '../stores/toast'
 import type { RecordData, Shortcut } from '../types'
+import {
+  backfillHint,
+  computeBackfillRange,
+  hasRoom,
+  type BackfillResult
+} from '../utils/backfill'
+import { overlappedIds } from '../utils/record'
 import { clipRecords, dayCoverageEnd, gapsOf, totalMs } from '../utils/stats'
 import {
-  DAY,
   MIN,
   endOfDay,
   fmtDayLabel,
   fmtDuration,
   fmtShort,
   fmtTime,
-  isSameDay,
   shift,
   startOfDay
 } from '../utils/time'
 
 const data = useDataStore()
+const timer = useTimerStore()
 const toast = useToastStore()
 
+const now = () => Date.now() + data.serverOffset
 const cursor = ref(startOfDay(Date.now()))
 
 const dayStart = computed(() => startOfDay(cursor.value))
 const dayEnd = computed(() => endOfDay(cursor.value))
-const isToday = computed(() => isSameDay(cursor.value, Date.now()))
 
 const clips = computed(() => clipRecords(data.records, dayStart.value, dayEnd.value))
-const gaps = computed(() => gapsOf(clips.value, dayStart.value, dayCoverageEnd(dayStart.value, dayEnd.value)))
+/** 只展示落在当天的异常记录；start 缺失时归到当天，避免污染其它日期的视图。 */
+const invalid = computed(() =>
+  data.invalidRecords.filter((r) => {
+    const s = r.data?.start
+    if (!Number.isFinite(s)) return true
+    return s < dayEnd.value && s >= dayStart.value
+  })
+)
+const gaps = computed(() => gapsOf(clips.value, dayStart.value, dayCoverageEnd(dayStart.value, dayEnd.value, now())))
 const recorded = computed(() => totalMs(clips.value))
 const unrecorded = computed(() => gaps.value.reduce((a, g) => a + g.ms, 0))
+/**
+ * 跨设备并发补记会在同步后产生本地 V6 拦不住的重叠。
+ * 「不重叠」是软偏好：允许它存在，但必须让它可见，并给出可执行的修复入口。
+ */
+const overlapped = computed(() => overlappedIds(data.records))
 
-/** 时间线：记录与空白按时间顺序交织。 */
+/** 时间线：记录、空白与异常记录按时间顺序交织。 */
 const timeline = computed(() => {
   const items: Array<
     | { type: 'rec'; start: number; c: (typeof clips.value)[number] }
     | { type: 'gap'; start: number; g: (typeof gaps.value)[number] }
+    | { type: 'invalid'; start: number; id: string }
   > = []
   for (const c of clips.value) items.push({ type: 'rec', start: c.start, c })
   for (const g of gaps.value) items.push({ type: 'gap', start: g.start, g })
+  for (const r of invalid.value) {
+    items.push({ type: 'invalid', start: Number.isFinite(r.data?.start) ? r.data.start : dayStart.value, id: r.id })
+  }
   return items.sort((a, b) => a.start - b.start)
 })
-
-/** 上一条结束时间（当天最后一条的结束），补记默认承接它。 */
-const lastEnd = computed(() => (clips.value.length ? clips.value[clips.value.length - 1].end : 0))
 
 const sheet = ref(false)
 const editId = ref<string | undefined>(undefined)
 const draft = ref<Partial<RecordData> | undefined>(undefined)
+const hint = ref('')
 const nextId = ref<string | undefined>(undefined)
 
-function defaultDraft(base?: Partial<RecordData>): Partial<RecordData> {
-  const now = Date.now()
-  let start = lastEnd.value && lastEnd.value <= now ? lastEnd.value : now - 30 * MIN
-  if (start < dayStart.value) start = dayStart.value
-  let end = Math.max(now, start + MIN)
-  if (end > dayEnd.value) end = dayEnd.value
-  return { start, end, ...base }
+function timerGuard(): boolean {
+  if (timer.active) {
+    toast.show('计时器正在运行，请先停止后再补记')
+    return false
+  }
+  return true
 }
 
-function openAdd(base?: Partial<RecordData>) {
+/**
+ * 阻断时若有可执行动作就直接提供动作。
+ * 「请调整已有记录」这种话不可执行 —— 提示必须能落到一个按钮上。
+ */
+function reportBlock(res: Extract<BackfillResult, { ok: false }>) {
+  if (res.action === 'edit-last') {
+    const last = clips.value[clips.value.length - 1]
+    if (last && confirm(`${res.error}。\n\n要现在调整最后一条记录吗？`)) {
+      openEdit(last.id)
+      return
+    }
+  }
+  toast.show(res.error)
+}
+
+function openAdd(base?: Partial<RecordData>, customHint?: string) {
+  if (!timerGuard()) return
+  const res = computeBackfillRange(data.records, dayStart.value, now(), base)
+  if (!res.ok) return reportBlock(res)
+  draft.value = { ...base, start: res.range.start, end: res.range.end }
+  // 空白段自带起止，承接说明不再适用；截断信息仍要保留
+  hint.value = customHint
+    ? [customHint, backfillHint({ ...res.range, source: 'explicit' })].filter(Boolean).join('；')
+    : backfillHint(res.range)
   editId.value = undefined
   nextId.value = undefined
-  draft.value = defaultDraft(base)
   sheet.value = true
 }
 
@@ -75,31 +118,35 @@ function openEdit(id: string) {
   editId.value = id
   nextId.value = next?.id
   draft.value = undefined
+  hint.value = ''
   sheet.value = true
 }
 
 function openGap(g: { start: number; end: number }) {
-  editId.value = undefined
-  nextId.value = undefined
-  draft.value = { start: g.start, end: g.end }
-  sheet.value = true
+  openAdd({ start: g.start, end: g.end }, '已按空白段起止补记')
 }
 
 /** 快捷按钮：间隔不大时一键生成，间隔过大时先预填表单确认。 */
 async function useShortcut(s: Shortcut) {
-  const d = defaultDraft({ activity: s.activity, categoryId: s.categoryId })
-  const gap = d.end! - d.start!
-  if (gap > 2 * 60 * MIN) {
+  if (!timerGuard()) return
+  const res = computeBackfillRange(data.records, dayStart.value, now())
+  if (!res.ok) return reportBlock(res)
+  const { start, end } = res.range
+  if (end - start > 2 * 60 * MIN) {
     openAdd({ activity: s.activity, categoryId: s.categoryId })
     toast.show('空白超过 2 小时，请确认起止时间')
+    return
+  }
+  if (!hasRoom(res.range)) {
+    toast.show('当前时刻已与时间线尾端重合，请填写结束时间或调整已有记录')
     return
   }
   await data.save('record', {
     activity: s.activity,
     categoryId: s.categoryId,
     tagIds: [],
-    start: d.start!,
-    end: d.end!,
+    start,
+    end,
     note: ''
   })
   toast.show('已记录，点条目可调整')
@@ -163,12 +210,15 @@ function goToday() {
     <!-- 时间轴 -->
     <section class="mt-5">
       <h2 class="text-sm font-medium mb-2">时间线</h2>
-      <div v-if="!clips.length" class="card p-6 text-center text-sm t-sub">
-        今天还没有记录。<br />做完一件事，点「补记一条」——开始时间会自动接上上一条。
+      <div v-if="!clips.length && !invalid.length" class="card p-6 text-center text-sm t-sub">
+        今天还没有记录。<br />点「补记一条」从 00:00 开始，之后自动接上上一条的结束时间。
       </div>
 
       <div v-else class="card overflow-hidden">
-        <template v-for="item in timeline" :key="item.type === 'rec' ? item.c.id : `gap-${item.g.start}`">
+        <template
+          v-for="item in timeline"
+          :key="item.type === 'rec' ? item.c.id : item.type === 'invalid' ? `bad-${item.id}` : `gap-${item.g.start}`"
+        >
           <button
             v-if="item.type === 'rec'"
             class="w-full text-left list-row transition"
@@ -183,9 +233,18 @@ function goToday() {
               <div>{{ fmtTime(item.c.end) }}</div>
             </div>
             <div class="min-w-0 flex-1">
-              <div class="text-sm truncate">{{ item.c.activity }}</div>
-              <div class="flex items-center gap-1.5 flex-wrap mt-0.5">
-                <span class="text-xs t-sub">{{ catOf(item.c.categoryId)?.data.name || '未分类' }}</span>
+              <div class="text-sm truncate flex items-center gap-1.5">
+                <span class="truncate">{{ catOf(item.c.categoryId)?.data.name || '未分类' }}</span>
+                <span
+                  v-if="overlapped.has(item.c.id)"
+                  class="shrink-0 text-[11px] px-1.5 py-0.5 rounded-full"
+                  style="background: var(--fill); color: var(--danger)"
+                >
+                  与其他记录重叠
+                </span>
+              </div>
+              <div v-if="item.c.activity || item.c.tagIds?.length" class="flex items-center gap-1.5 flex-wrap mt-0.5">
+                <span v-if="item.c.activity" class="text-xs t-sub truncate">{{ item.c.activity }}</span>
                 <span
                   v-for="t in tagNames(item.c.tagIds)"
                   :key="t"
@@ -201,7 +260,7 @@ function goToday() {
           </button>
 
           <button
-            v-else
+            v-else-if="item.type === 'gap'"
             class="w-full flex items-center gap-3 px-4 py-2 text-xs t-sub border-dashed border-t border-b"
             style="border-color: var(--sep)"
             @click="openGap(item.g)"
@@ -209,6 +268,16 @@ function goToday() {
             <span class="w-1 self-stretch rounded-full" style="background: var(--sep)" />
             <span class="w-14 shrink-0 tabular-nums">{{ fmtTime(item.g.start) }}</span>
             <span>空白 {{ fmtDuration(item.g.ms) }} · 点此补记</span>
+          </button>
+
+          <button
+            v-else-if="item.type === 'invalid'"
+            class="w-full flex items-center gap-3 px-4 py-2 text-xs border-dashed border-t border-b"
+            style="border-color: var(--danger); color: var(--danger)"
+            @click="openEdit(item.id)"
+          >
+            <span class="w-1 self-stretch rounded-full" style="background: var(--danger)" />
+            <span>时间异常 · 点击修正起止时间</span>
           </button>
         </template>
       </div>
@@ -218,7 +287,9 @@ function goToday() {
       :open="sheet"
       :record-id="editId"
       :draft="draft"
+      :hint="hint"
       :next-record-id="nextId"
+      :day-ts="dayStart"
       @close="sheet = false"
     />
   </div>

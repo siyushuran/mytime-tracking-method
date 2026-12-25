@@ -17,12 +17,12 @@ function toggle(id: string) {
 </script>
 
 <template>
-  <div class="flex gap-2 overflow-x-auto no-scrollbar py-1">
+  <div class="flex flex-wrap gap-2 py-1">
     <button
       v-for="t in items"
       :key="t.id"
       type="button"
-      class="chip shrink-0"
+      class="chip"
       :style="
         props.modelValue.includes(t.id)
           ? 'background: var(--accent); color:#fff'

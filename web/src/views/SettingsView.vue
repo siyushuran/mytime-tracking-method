@@ -9,7 +9,7 @@ import BackupPanel from '../components/BackupPanel.vue'
 import { api } from '../api'
 import { useAuthStore } from '../stores/auth'
 import { useDataStore } from '../stores/data'
-import { useThemeStore } from '../stores/theme'
+import { PRESETS, useThemeStore } from '../stores/theme'
 import { useToastStore } from '../stores/toast'
 
 const router = useRouter()
@@ -72,12 +72,59 @@ async function manualSync() {
       <div class="px-4 py-3 border-b" style="border-color: var(--sep)">
         <h2 class="text-sm font-medium">外观</h2>
       </div>
-      <div class="p-4">
-        <div class="seg w-full">
-          <button class="flex-1" :class="{ on: theme.mode === 'system' }" @click="theme.set('system')">跟随系统</button>
-          <button class="flex-1" :class="{ on: theme.mode === 'light' }" @click="theme.set('light')">浅色</button>
-          <button class="flex-1" :class="{ on: theme.mode === 'dark' }" @click="theme.set('dark')">深色</button>
+      <div class="p-4 space-y-4">
+        <div>
+          <div class="text-xs t-sub mb-2" style="letter-spacing: var(--label-ls)">主题款式</div>
+          <div class="grid grid-cols-2 gap-2">
+            <button
+              v-for="p in PRESETS"
+              :key="p.id"
+              class="theme-card"
+              :class="{ on: theme.preset === p.id }"
+              :aria-pressed="theme.preset === p.id"
+              @click="theme.setPreset(p.id)"
+            >
+              <div class="flex gap-1">
+                <span
+                  v-for="c in p.colors"
+                  :key="c"
+                  class="h-3 flex-1"
+                  :style="{ background: c, borderRadius: '3px' }"
+                />
+              </div>
+              <div class="flex items-center justify-between gap-1">
+                <span class="text-sm font-medium">{{ p.name }}</span>
+                <Icon v-if="theme.preset === p.id" name="check" :size="15" style="color: var(--accent)" />
+              </div>
+              <div class="text-xs t-sub leading-snug">{{ p.tag }}</div>
+            </button>
+          </div>
         </div>
+        <div>
+          <div class="text-xs t-sub mb-2" style="letter-spacing: var(--label-ls)">明暗模式</div>
+          <div class="seg w-full">
+            <button
+              class="flex-1 disabled:opacity-30 disabled:cursor-not-allowed"
+              :class="{ on: theme.mode === 'system' && theme.preset !== 'quiet' }"
+              :disabled="theme.preset === 'quiet'"
+              @click="theme.set('system')"
+            >跟随系统</button>
+            <button
+              class="flex-1 disabled:opacity-30 disabled:cursor-not-allowed"
+              :class="{ on: theme.mode === 'light' && theme.preset !== 'quiet' }"
+              :disabled="theme.preset === 'quiet'"
+              @click="theme.set('light')"
+            >浅色</button>
+            <button
+              class="flex-1 disabled:opacity-30 disabled:cursor-not-allowed"
+              :class="{ on: theme.mode === 'dark' || theme.preset === 'quiet' }"
+              :disabled="theme.preset === 'quiet'"
+              @click="theme.set('dark')"
+            >深色</button>
+          </div>
+          <p v-if="theme.preset === 'quiet'" class="text-xs t-sub mt-2">安静暗色为暗色优先主题，固定使用深色。</p>
+        </div>
+        <p class="text-xs t-sub">分类颜色保持你的自定义设置，切换主题不会改动记录数据。</p>
       </div>
     </section>
 

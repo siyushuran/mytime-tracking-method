@@ -7,9 +7,28 @@
     <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <script>
+      (function () {
+        var p = localStorage.getItem('mytime.theme.preset') || 'glass';
+        if (['glass', 'earth', 'swiss', 'quiet'].indexOf(p) < 0) p = 'glass';
+        var m = localStorage.getItem('mytime.theme') || 'system';
+        var dark = p === 'quiet' || m === 'dark' || (m === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
+        document.documentElement.dataset.theme = p;
+        document.documentElement.classList.toggle('dark', dark);
+        var bg = { glass: dark ? '#0b1020' : '#eef2f8', earth: dark ? '#171916' : '#f6f4ef', swiss: dark ? '#0b0b0d' : '#fafafa', quiet: '#0e1013' }[p];
+        document.querySelectorAll('meta[name="theme-color"]').forEach(function (el) {
+          el.removeAttribute('media');
+          el.setAttribute('content', bg);
+        });
+      })();
+    </script>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/manifest.json" />
     <title>我的时间</title>
-    <script type="module" crossorigin src="/assets/index-Dl_zRP7n.js"></script>
-    <link rel="stylesheet" crossorigin href="/assets/index-9WPajyZl.css">
+    <script type="module" crossorigin src="/assets/index-DYRKaBlf.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-CylOIEEw.css">
   </head>
   <body>
     <div id="app"></div>

@@ -7,12 +7,21 @@ import { useThemeStore } from '../stores/theme'
 
 echarts.use([BarChart, LineChart, PieChart, GridComponent, LegendComponent, TooltipComponent, CanvasRenderer])
 
+/** 从当前主题的 CSS 变量读取图表配色，随主题预设与明暗模式实时变化。 */
 export function chartText() {
-  const dark = useThemeStore().isDark
+  const theme = useThemeStore()
+  void theme.preset
+  void theme.isDark
+  const cs = getComputedStyle(document.documentElement)
+  const get = (name: string, fallback: string) => cs.getPropertyValue(name).trim() || fallback
   return {
-    text: dark ? '#f5f5f7' : '#1c1c1e',
-    sub: '#8e8e93',
-    sep: dark ? 'rgba(84,84,88,.55)' : 'rgba(60,60,67,.14)'
+    text: get('--text', '#1c1c1e'),
+    sub: get('--sub', '#8e8e93'),
+    sep: get('--sep', 'rgba(60,60,67,.14)'),
+    tooltip: get('--chart-tooltip', '#ffffff'),
+    gap: get('--chart-gap', '#e5e5ea'),
+    border: get('--chart-border', '#ffffff'),
+    accent: get('--accent', '#0a84ff')
   }
 }
 
@@ -36,7 +45,7 @@ export function useChart(target: Ref<HTMLElement | null>, option: ComputedRef<an
     }
   })
   watch(option, render, { deep: true })
-  watch(() => theme.isDark, () => setTimeout(render, 0))
+  watch(() => [theme.isDark, theme.preset], () => setTimeout(render, 0))
 
   onBeforeUnmount(() => {
     ro?.disconnect()

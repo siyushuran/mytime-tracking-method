@@ -4,23 +4,20 @@ import { useChart, chartText } from '../utils/useChart'
 import { useDataStore } from '../stores/data'
 import type { Clip, Gap } from '../utils/stats'
 import { fmtDuration, fmtTime } from '../utils/time'
-import { useThemeStore } from '../stores/theme'
 
 const props = defineProps<{ clips: Clip[]; gaps: Gap[] }>()
 
 const data = useDataStore()
-const theme = useThemeStore()
 const el = ref<HTMLElement | null>(null)
 
 const total = computed(() => props.clips.reduce((a, c) => a + (c.end - c.start), 0))
 
 const option = computed(() => {
   const t = chartText()
-  const gapColor = theme.isDark ? '#2c2c2e' : '#e5e5ea'
   const slices: any[] = []
   for (const c of props.clips) {
     slices.push({
-      name: c.activity || '（未命名）',
+      name: c.activity.trim() || data.categoryMap[c.categoryId]?.data.name || '未分类',
       value: c.end - c.start,
       itemStyle: { color: data.categoryMap[c.categoryId]?.data.color || t.sub },
       range: `${fmtTime(c.start)} – ${fmtTime(c.end)}`
@@ -30,14 +27,14 @@ const option = computed(() => {
     slices.push({
       name: '未记录',
       value: g.ms,
-      itemStyle: { color: gapColor },
+      itemStyle: { color: t.gap },
       range: `${fmtTime(g.start)} – ${fmtTime(g.end)}`
     })
   }
   return {
     tooltip: {
       trigger: 'item',
-      backgroundColor: theme.isDark ? '#2c2c2e' : '#ffffff',
+      backgroundColor: t.tooltip,
       borderColor: t.sep,
       textStyle: { color: t.text, fontSize: 12 },
       formatter: (p: any) => `${p.name}<br/>${p.data.range} · ${fmtDuration(p.value)}`
@@ -51,7 +48,7 @@ const option = computed(() => {
         clockwise: true,
         label: { show: false },
         labelLine: { show: false },
-        itemStyle: { borderColor: theme.isDark ? '#000' : '#fff', borderWidth: 2, borderRadius: 4 },
+        itemStyle: { borderColor: t.border, borderWidth: 2, borderRadius: 4 },
         emphasis: { scale: false },
         data: slices
       }

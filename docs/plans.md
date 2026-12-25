@@ -2,6 +2,7 @@
 
 > 需求来源：《个人柳比歇夫时间记录工具 需求清单》
 > 对齐结论：Go 后端 + Docker 部署在 NAS，数据全存 NAS，多用户，多端同步，支持离线记录，域名 + 反代 + HTTPS，前端由我推荐，视觉走类 iOS 拟物卡片风，三版按功能范围递增。
+> 状态：V2 标准版已实现并上线飞牛 NAS（2026-12-25），V3 为远期规划。实际部署步骤见 `README.md`，补记领域规格与验收标准见 `docs/backfill-requirement.md`。
 
 ---
 
@@ -15,7 +16,7 @@
 | 图表 | ECharts（环形 24h 图、饼图、趋势折线、条形图） |
 | 部署 | docker-compose 单容器 + 数据卷 `/data`；NAS 已有反代（域名 + HTTPS）转发到容器端口 |
 | 鉴权 | 多用户账号体系：用户名 + 密码（bcrypt），JWT 存 httpOnly Cookie；所有业务表带 `user_id` 隔离 |
-| 同步 | 前端 IndexedDB 本地库 + 离线队列（outbox），联网自动增量双向同步，冲突用「最后写入胜出 + 记录级版本号」 |
+| 同步 | 前端 IndexedDB 本地库 + dirty 队列，联网自动增量双向同步；冲突按 `updatedAt` 记录级最后写入胜出，`rev` 仅作增量拉取水位线 |
 | 视觉 | 类 iOS 拟物卡片：大圆角、柔和阴影、分组卡片、底部 Tab 栏（移动端），桌面端左导航 |
 
 ### 为什么前端选 Vue 3 + Vite（而不是单文件 HTML / React）
@@ -26,30 +27,27 @@
 
 ---
 
-## 1. 数据模型（SQLite，三版共用）
+## 1. 数据模型（SQLite，三版共用；已按通用实体表落地）
 
 ```
-users(id, username, password_hash, created_at)
-categories(id, user_id, name, color, sort_order, archived, updated_at, deleted)
-tags(id, user_id, name, updated_at, deleted)
-records(id, user_id, activity, category_id, start_ts, end_ts, note, updated_at, deleted, rev)
-record_tags(record_id, tag_id)
-shortcuts(id, user_id, label, activity, category_id, default_minutes, sort_order)
-goals(id, user_id, category_id, period, target_minutes)          -- V3
-daily_notes(id, user_id, date, content, updated_at)               -- V3
+users(id, username, pw_hash, created_at, rev)
+entities(user_id, kind, id, data JSON, updated_at, deleted, rev)
+  PRIMARY KEY(user_id, kind, id)
+  INDEX idx_entities_rev(user_id, rev)
 ```
 
-- `start_ts` / `end_ts` 存 UTC 毫秒时间戳，前端按本地时区渲染；跨时区不乱。
-- `deleted` 软删除 + `updated_at`：同步与「撤销删除」都需要。
-- `rev` 单调递增版本号：同步冲突判定用。
-- 索引：`(user_id, start_ts)`、`(user_id, updated_at)`。
+- `kind` ∈ `category | tag | record | shortcut | goal | note`；`goal` / `note` 为 V3 预留，当前仅同步层放行，无 UI。
+- 所有可同步对象共用一张表与同一条同步代码路径，新增实体类型不改表结构；记录字段（`activity` / `categoryId` / `tagIds` / `start` / `end` / `note`）存 `data` JSON。
+- `start` / `end` 存 UTC 毫秒时间戳（前端归一化为分钟精度），前端按本地时区渲染；跨时区不乱。
+- `deleted` 软删除 + `updated_at`：同步与冲突判定需要；`rev` 是用户级单调递增版本号，仅作增量拉取水位线。
+- 服务端唯一入库过滤点 `store.acceptable()`：校验 kind/id/载荷大小/JSON 对象结构，record 额外要求 `end > start`；非法 record 的 id 通过 `invalid` 回传。
 
 ## 2. 同步机制（三版共用骨架，V2 做完整）
 
-- **写路径**：所有写操作先落本地 IndexedDB → 进 outbox 队列 → 联网后批量 `POST /api/sync`（携带 `rev`）。
-- **读路径**：启动/回到前台/定时 30s，`GET /api/sync?since=<updated_at>` 拉增量，合并进本地。
-- **冲突**：同一条记录两端都改 → 比较 `rev`/客户端时间戳，**最后写入胜出**，被覆盖方在 UI 上给出「已同步最新版本」提示（时间记录很少两端同时改同一条，够用）。
-- **计时器**：运行中的计时器只存本地（`localStorage` 的 running 状态），停止时才生成 record 入库，避免半成品在多端流转。
+- **写路径**：所有写操作先落本地 IndexedDB → 标记 dirty → 联网后 `POST /api/sync` 提交 `{since, changes}`。
+- **读路径**：同一次请求按 `since=rev` 拉回增量 `changes` 与新 `rev`，合并进本地；返回 `serverAt` 供前端做时钟校准（偏差 > 5 分钟改用本机时钟）。
+- **冲突**：同一条记录两端都改 → 按 `updatedAt` 记录级**最后写入胜出**，被服务端拒绝的条目随 `rejected` 回传服务端版本覆盖本地。
+- **计时器**：运行中的计时器只存本地（`localStorage`），停止时才生成 record 入库，避免半成品在多端流转。
 
 ## 3. 三版范围对比
 
@@ -106,7 +104,7 @@ daily_notes(id, user_id, date, content, updated_at)               -- V3
 - **空白时长提示**：当日「未记录」总时长 + 时间轴上的虚线空隙，支持点击空隙直接补记。
 - **活动排行**：周期内 Top 10 具体活动（按活动名聚合）。
 - **分类下钻**：点分类 → 该分类下各活动占比。
-- **完整离线同步**：增量 `since` 拉取 + `rev` 冲突判定 + 冲突提示。
+- **完整离线同步**：增量 `since=rev` 拉取 + `updatedAt` LWW 冲突判定 + 冲突提示。
 - **深色模式** + 响应式打磨（移动端底部 Tab、桌面端侧栏，触控热区 ≥ 44px）。
 - **±5 / ±15 分钟** 快捷调整。
 
@@ -138,20 +136,22 @@ services:
       - /volume1/docker/mytime:/data   # NAS 上的持久化目录
 ```
 
-NAS 反代：`https://time.你的域名.com` → `http://NAS内网IP:8080`，开启 HTTPS。PWA 与 Cookie 鉴权依赖 HTTPS，务必启用。
+实际飞牛 NAS 落地采用「本地交叉编译静态二进制 + alpine:3.20 容器」方案：`18080:8080`、挂载 `/vol2/1000/DOCKER/mytime:/app`、`DATA_DIR=/app/data`、`sh /app/run.sh` 启动；详见 `README.md` 方式 B。
 
-## 6. API 概要
+NAS 反代：`https://time.你的域名.com` → `http://NAS内网IP:18080`，开启 HTTPS 并带 `X-Forwarded-Proto: https`（Cookie Secure 标记依赖它）。PWA 与 Cookie 鉴权依赖 HTTPS，务必启用。
+
+## 6. API 概要（已落地）
 
 ```
-POST /api/auth/register | /api/auth/login | /api/auth/logout | GET /api/auth/me
-GET  /api/sync?since=<ms>          增量拉取
-POST /api/sync                      批量推送（records/categories/tags/shortcuts/goals/notes）
-GET  /api/stats?from=&to=&tz=       统计聚合（也可前端本地算，V1 前端算、V2 起服务端算）
-GET  /api/export?format=csv|json    导出
-POST /api/import                    导入
+GET  /api/health                     健康检查 {ok, time}
+POST /api/auth/register | /api/auth/login | /api/auth/logout | /api/auth/password
+GET  /api/auth/me                    未登录返回 200 {authenticated:false}
+POST /api/sync                       {since, changes} → {rev, accepted, rejected, invalid, changes, serverAt}
+GET  /api/export?format=csv|json     导出 JSON 备份 / CSV 明细
+POST /api/import                     导入 JSON 备份 → {imported, skipped}
 ```
 
-统计聚合放前端本地算（数据量级个人用几年也就几万条），服务端只做同步与导出，Go 侧保持极简。
+统计聚合全部在前端本地算（数据量级个人用几年也就几万条），服务端只做同步、导出与导入，Go 侧保持极简。
 
 ## 7. 风险与建议
 
@@ -167,8 +167,8 @@ POST /api/import                    导入
 
 ---
 
-## 8. 待你确认
+## 8. 决策确认与遗留事项
 
-1. 选哪一版开工（V1 / V2 / V3）。
-2. NAS 的反代是否已就绪（域名 + HTTPS），还是需要我在部署文档里一并给出 Nginx 配置。
-3. 是否需要「首次访问自助注册」，还是只允许管理员建号（自用建议关闭自助注册）。
+1. 开工版本：**V2 标准版**（已实现并上线 NAS，2026-12-25）。
+2. NAS 反代：容器 `18080` 已就绪；域名 + HTTPS 反代由用户在 NAS 侧配置，须带 `X-Forwarded-Proto: https`。
+3. 自助注册：默认关闭（`ALLOW_REGISTER=false`），首个账号注册后自动关闭；`ALLOW_REGISTER=true` 可临时放开。

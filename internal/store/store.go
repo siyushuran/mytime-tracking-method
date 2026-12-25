@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"time"
@@ -172,11 +173,48 @@ func nextRev(tx *sql.Tx, userID int64) (int64, error) {
 type PushResult struct {
 	Accepted int      `json:"accepted"`
 	Rejected []Entity `json:"rejected"` // 被服务端较新版本拒绝的条目，返回服务端版本供前端覆盖本地
+	Invalid  []string `json:"invalid"`  // 业务校验失败而丢弃的记录 id，必须回传，否则前端会当成已同步
+}
+
+// ValidRecordData 校验记录起止时间为有限数且结束晚于开始。
+func ValidRecordData(raw json.RawMessage) bool {
+	var rd struct {
+		Start *float64 `json:"start"`
+		End   *float64 `json:"end"`
+	}
+	if json.Unmarshal(raw, &rd) != nil || rd.Start == nil || rd.End == nil {
+		return false
+	}
+	finite := func(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
+	return finite(*rd.Start) && finite(*rd.End) && *rd.End > *rd.Start
+}
+
+// isJSONObject 载荷必须是 JSON 对象。
+// `null` / 数组 / 标量都会让前端在 data.name、data.color、data.activity 上抛 TypeError，
+// 而崩溃点是导入备份或同步别人的数据 —— 属于结构性不变量，与业务语义无关。
+func isJSONObject(raw json.RawMessage) bool {
+	var v map[string]json.RawMessage
+	return json.Unmarshal(raw, &v) == nil && v != nil
+}
+
+// acceptable 判定一条变更能否入库。kind/id/大小/结构是通用约束，
+// record 额外要求时间合法。过滤规则只此一处，导入与同步共用。
+func acceptable(c Change) bool {
+	if !Kinds[c.Kind] || c.ID == "" || len(c.Data) > MaxDataBytes {
+		return false
+	}
+	if !isJSONObject(c.Data) {
+		return false
+	}
+	if c.Kind == "record" && !c.Deleted && !ValidRecordData(c.Data) {
+		return false
+	}
+	return true
 }
 
 // Push 应用客户端变更。冲突规则：updatedAt 较大者胜（记录级最后写入胜出）。
 func (s *Store) Push(userID int64, changes []Change) (*PushResult, error) {
-	res := &PushResult{Rejected: []Entity{}}
+	res := &PushResult{Rejected: []Entity{}, Invalid: []string{}}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return nil, err
@@ -184,7 +222,12 @@ func (s *Store) Push(userID int64, changes []Change) (*PushResult, error) {
 	defer tx.Rollback()
 
 	for _, c := range changes {
-		if !Kinds[c.Kind] || c.ID == "" || len(c.Data) > MaxDataBytes {
+		if !acceptable(c) {
+			// 静默 continue 会让前端清掉 dirty 标记，记录永远只留在本地。
+			// 非法记录单独回传 id，前端据此保留数据并标为「时间异常」。
+			if c.Kind == "record" && c.ID != "" {
+				res.Invalid = append(res.Invalid, c.ID)
+			}
 			continue
 		}
 		var cur struct {
@@ -284,21 +327,22 @@ func (s *Store) All(userID int64) ([]Entity, error) {
 }
 
 // ForceImport 导入备份：忽略时间戳，一律以导入时刻覆盖（恢复语义）。
-func (s *Store) ForceImport(userID int64, changes []Change) (int, error) {
+// 返回入库条数与被过滤掉的条数 —— 过滤只走 acceptable 一处，计数才不会漏报。
+func (s *Store) ForceImport(userID int64, changes []Change) (imported, skipped int, err error) {
 	now := time.Now().UnixMilli()
 	tx, err := s.db.Begin()
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	defer tx.Rollback()
-	n := 0
 	for _, c := range changes {
-		if !Kinds[c.Kind] || c.ID == "" || len(c.Data) > MaxDataBytes {
+		if !acceptable(c) {
+			skipped++
 			continue
 		}
 		rev, err := nextRev(tx, userID)
 		if err != nil {
-			return 0, err
+			return 0, 0, err
 		}
 		del := 0
 		if c.Deleted {
@@ -309,12 +353,12 @@ func (s *Store) ForceImport(userID int64, changes []Change) (int, error) {
 			ON CONFLICT(user_id, kind, id) DO UPDATE SET
 			  data=excluded.data, updated_at=excluded.updated_at, deleted=excluded.deleted, rev=excluded.rev`,
 			userID, c.Kind, c.ID, string(c.Data), now, del, rev); err != nil {
-			return 0, err
+			return 0, 0, err
 		}
-		n++
+		imported++
 	}
 	if err := tx.Commit(); err != nil {
-		return 0, err
+		return 0, 0, err
 	}
-	return n, nil
+	return imported, skipped, nil
 }

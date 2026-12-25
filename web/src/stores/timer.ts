@@ -83,15 +83,23 @@ export const useTimerStore = defineStore('timer', () => {
     persist()
   }
 
+  /** 结束计时将生成的区间（不改变状态），供入库前校验。 */
+  function peek(): { start: number; end: number } | null {
+    const s = state.value
+    if (!s) return null
+    const end = Date.now()
+    const total = s.accumulated + (s.running ? Math.max(0, end - s.startedAt) : 0)
+    return { start: end - total, end }
+  }
+
   /** 结束计时，返回起止时间（供生成记录）。 */
   function stop(): { start: number; end: number; activity: string; categoryId: string; tagIds: string[] } | null {
     const s = state.value
     if (!s) return null
-    const end = Date.now()
-    const total = s.accumulated + (s.running ? end - s.startedAt : 0)
+    const range = peek()!
     const res = {
-      start: end - total,
-      end,
+      start: range.start,
+      end: range.end,
       activity: s.activity,
       categoryId: s.categoryId,
       tagIds: s.tagIds
@@ -110,5 +118,5 @@ export const useTimerStore = defineStore('timer', () => {
 
   if (state.value?.running) ensureTick()
 
-  return { state, active, elapsed, start, pause, resume, update, stop, discard }
+  return { state, active, elapsed, start, pause, resume, update, peek, stop, discard }
 })

@@ -5,6 +5,7 @@ import CategoryChips from './CategoryChips.vue'
 import { useDataStore } from '../stores/data'
 import { useTimerStore } from '../stores/timer'
 import { useToastStore } from '../stores/toast'
+import { checkRange } from '../utils/record'
 import { fmtTime } from '../utils/time'
 
 const data = useDataStore()
@@ -27,13 +28,24 @@ function fmtElapsed(ms: number) {
 
 function start() {
   const cat = categoryId.value || data.categories[0]?.id
-  if (!activity.value.trim()) return toast.show('先写一下正在做什么', 'error')
   if (!cat) return toast.show('先到「设置」添加一个分类', 'error')
   timer.start(activity.value.trim(), cat)
   activity.value = ''
 }
 
 async function stopAndSave() {
+  // 先校验再结束计时：区间与别处补记的记录重叠（另一台设备同步下来的）时，
+  // 不能既丢计时又写不进库，所以失败要保留计时状态让用户决定。
+  const range = timer.peek()
+  if (!range) return
+  const issue = checkRange(range.start, range.end, {
+    now: Date.now() + data.serverOffset,
+    records: data.records
+  })
+  if (issue) {
+    toast.show(`未记录：${issue.message}`, 'error', 5000)
+    return
+  }
   const res = timer.stop()
   if (!res) return
   await data.save('record', {
@@ -57,7 +69,10 @@ function discard() {
   <section class="card p-4">
     <template v-if="!timer.active">
       <div class="flex items-center gap-2">
-        <input v-model="activity" class="input" placeholder="正在做什么？（实时计时）" @keyup.enter="start" />
+        <input v-model="activity" class="input" placeholder="正在做什么？（选填，实时计时）" @keyup.enter="start" />
+        <span class="shrink-0 text-base font-semibold tabular-nums px-1" style="font-variant-numeric: tabular-nums">
+          {{ fmtElapsed(timer.elapsed) }}
+        </span>
         <button class="btn btn-primary shrink-0 px-4" @click="start"><Icon name="play" :size="18" /> 开始</button>
       </div>
       <CategoryChips v-model="categoryId" class="mt-3" />
@@ -71,7 +86,7 @@ function discard() {
               class="w-2.5 h-2.5 rounded-full shrink-0"
               :style="{ background: currentCat?.data.color || 'var(--sub)' }"
             />
-            <span class="text-sm truncate">{{ timer.state?.activity }}</span>
+            <span class="text-sm truncate">{{ timer.state?.activity || currentCat?.data.name || '未命名' }}</span>
           </div>
           <div class="text-xs t-sub mt-0.5">
             {{ currentCat?.data.name || '未分类' }} · {{ fmtTime(timer.state?.startedAt || Date.now()) }} 起

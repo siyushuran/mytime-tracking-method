@@ -49,7 +49,10 @@ export const api = {
   sync: (since: number, changes: unknown[]) =>
     request<SyncResponse>('/api/sync', { method: 'POST', body: JSON.stringify({ since, changes }) }),
   importBackup: (payload: unknown) =>
-    request<{ imported: number }>('/api/import', { method: 'POST', body: JSON.stringify(payload) })
+    request<{ imported: number; skipped?: number }>('/api/import', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    })
 }
 
 export function downloadFile(url: string): void {

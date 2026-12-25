@@ -29,7 +29,7 @@ async function onFile(e: Event) {
     const text = await file.text()
     const payload = JSON.parse(text)
     const res = await api.importBackup(payload)
-    toast.show(`已导入 ${res.imported} 条，正在同步…`)
+    toast.show(`已导入 ${res.imported} 条${res.skipped ? `，跳过异常 ${res.skipped} 条` : ''}，正在同步…`)
     // 本地缓存全量重拉
     await data.reset()
     await data.init()

@@ -5,7 +5,7 @@ import Icon from './components/Icon.vue'
 import { useAuthStore } from './stores/auth'
 import { useDataStore } from './stores/data'
 import { useToastStore } from './stores/toast'
-import { useThemeStore } from './stores/theme'
+import { PRESETS, useThemeStore } from './stores/theme'
 
 const route = useRoute()
 const router = useRouter()
@@ -71,7 +71,33 @@ onMounted(() => {
         <Icon :name="n.icon" :size="18" />
         <span>{{ n.label }}</span>
       </RouterLink>
-      <div class="mt-auto px-3 py-2">
+      <div class="mt-auto px-3 pt-2 space-y-2">
+        <div class="flex items-center gap-1.5" aria-label="主题款式">
+          <button
+            v-for="p in PRESETS"
+            :key="p.id"
+            :title="`主题：${p.name}`"
+            :aria-label="`切换到${p.name}`"
+            :aria-pressed="theme.preset === p.id"
+            class="w-7 h-7 flex items-center justify-center rounded-lg transition"
+            :style="
+              theme.preset === p.id
+                ? 'background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent)'
+                : 'background: var(--fill)'
+            "
+            @click="theme.setPreset(p.id)"
+          >
+            <span class="w-3.5 h-3.5 rounded-full" :style="{ background: p.colors[2] }" />
+          </button>
+          <button
+            v-if="theme.preset !== 'quiet'"
+            class="ml-auto flex items-center gap-1 text-xs t-sub"
+            :title="theme.isDark ? '切换到浅色' : '切换到深色'"
+            @click="theme.set(theme.isDark ? 'light' : 'dark')"
+          >
+            <Icon :name="theme.isDark ? 'sun' : 'moon'" :size="16" />
+          </button>
+        </div>
         <button class="flex items-center gap-2 text-xs t-sub" @click="manualSync">
           <Icon name="cloud" :size="16" :style="{ color: syncTone }" />
           <span :style="{ color: syncTone }">{{ syncText }}</span>
@@ -86,8 +112,7 @@ onMounted(() => {
     <!-- 移动端底部 Tab -->
     <nav
       v-if="showShell"
-      class="md:hidden fixed bottom-0 inset-x-0 z-20 tabbar border-t"
-      style="background: var(--bg-elev); border-color: var(--sep)"
+      class="md:hidden fixed bottom-0 inset-x-0 z-20 tabbar"
     >
       <div class="flex">
         <RouterLink

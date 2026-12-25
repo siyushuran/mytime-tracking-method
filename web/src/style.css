@@ -2,35 +2,209 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
-:root {
-  --bg: #f2f2f7;
+/* 四套主题令牌：glass / earth / swiss / quiet，quiet 为暗色优先 */
+:root,
+:root[data-theme="glass"] {
+  --bg: #eef2f8;
   --bg-elev: #ffffff;
-  --card: #ffffff;
-  --text: #1c1c1e;
-  --sub: #8e8e93;
-  --sep: rgba(60, 60, 67, 0.14);
-  --fill: rgba(120, 120, 128, 0.12);
-  --accent: #0a84ff;
-  --accent-soft: rgba(10, 132, 255, 0.12);
-  --danger: #ff3b30;
-  --success: #34c759;
-  --radius: 16px;
-  --shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 8px 24px rgba(0, 0, 0, 0.06);
+  --card: rgba(255, 255, 255, 0.72);
+  --card-border: 1px solid rgba(255, 255, 255, 0.78);
+  --card-blur: blur(24px) saturate(180%);
+  --text: #101828;
+  --sub: #55637a;
+  --sep: rgba(16, 24, 40, 0.10);
+  --fill: rgba(255, 255, 255, 0.58);
+  --accent: #0066d6;
+  --accent-text: #ffffff;
+  --accent-soft: rgba(0, 102, 214, 0.12);
+  --accent-line: rgba(0, 102, 214, 0.22);
+  --danger: #d92d20;
+  --danger-soft: rgba(217, 45, 32, 0.10);
+  --success: #168a55;
+  --radius: 22px;
+  --btn-radius: 14px;
+  --chip-radius: 999px;
+  --shadow: 0 10px 30px rgba(16, 24, 40, 0.10);
+  --btn-shadow: 0 4px 12px rgba(0, 102, 214, 0.24);
+  --seg-shadow: 0 1px 3px rgba(16, 24, 40, 0.12);
+  --bar-bg: rgba(255, 255, 255, 0.68);
+  --glow: radial-gradient(60% 45% at 18% 0%, rgba(120, 175, 255, 0.28), transparent 70%),
+    radial-gradient(50% 40% at 88% 4%, rgba(190, 160, 255, 0.22), transparent 70%);
+  --chart-gap: #e3e8f0;
+  --chart-border: #ffffff;
+  --chart-tooltip: #ffffff;
+  --font-num: inherit;
+  --label-ls: 0;
 }
 
-.dark {
-  --bg: #000000;
-  --bg-elev: #1c1c1e;
-  --card: #1c1c1e;
-  --text: #f5f5f7;
-  --sub: #8e8e93;
-  --sep: rgba(84, 84, 88, 0.55);
-  --fill: rgba(120, 120, 128, 0.24);
-  --accent: #0a84ff;
-  --accent-soft: rgba(10, 132, 255, 0.2);
-  --danger: #ff453a;
-  --success: #30d158;
-  --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 8px 24px rgba(0, 0, 0, 0.35);
+:root[data-theme="glass"].dark {
+  --bg: #0b1020;
+  --bg-elev: #1a2234;
+  --card: rgba(30, 38, 58, 0.62);
+  --card-border: 1px solid rgba(255, 255, 255, 0.14);
+  --card-blur: blur(24px) saturate(160%);
+  --text: #f4f7fc;
+  --sub: #9baac4;
+  --sep: rgba(255, 255, 255, 0.10);
+  --fill: rgba(255, 255, 255, 0.08);
+  --accent: #4c9aff;
+  --accent-text: #081326;
+  --accent-soft: rgba(76, 154, 255, 0.16);
+  --accent-line: rgba(76, 154, 255, 0.28);
+  --danger: #ff6b6b;
+  --danger-soft: rgba(255, 107, 107, 0.14);
+  --success: #4cc38a;
+  --shadow: 0 10px 30px rgba(0, 0, 0, 0.32);
+  --btn-shadow: 0 4px 14px rgba(76, 154, 255, 0.24);
+  --seg-shadow: 0 1px 3px rgba(0, 0, 0, 0.30);
+  --bar-bg: rgba(16, 22, 38, 0.72);
+  --glow: radial-gradient(60% 45% at 18% 0%, rgba(60, 120, 235, 0.24), transparent 70%),
+    radial-gradient(50% 40% at 88% 4%, rgba(130, 90, 220, 0.18), transparent 70%);
+  --chart-gap: #252e44;
+  --chart-border: #0b1020;
+  --chart-tooltip: #1e263a;
+}
+
+:root[data-theme="earth"] {
+  --bg: #f6f4ef;
+  --bg-elev: #ffffff;
+  --card: #ffffff;
+  --card-border: 1px solid #e6e1d7;
+  --card-blur: none;
+  --text: #24221e;
+  --sub: #6d685f;
+  --sep: #e6e1d7;
+  --fill: #f1eee7;
+  --accent: #3d6b54;
+  --accent-text: #ffffff;
+  --accent-soft: rgba(61, 107, 84, 0.10);
+  --accent-line: rgba(61, 107, 84, 0.24);
+  --danger: #b83b2e;
+  --danger-soft: rgba(184, 59, 46, 0.10);
+  --success: #3d6b54;
+  --radius: 14px;
+  --btn-radius: 10px;
+  --chip-radius: 10px;
+  --shadow: 0 1px 2px rgba(36, 34, 30, 0.05), 0 6px 20px rgba(36, 34, 30, 0.04);
+  --btn-shadow: none;
+  --seg-shadow: 0 1px 2px rgba(36, 34, 30, 0.08);
+  --bar-bg: #fbfaf7;
+  --glow: none;
+  --chart-gap: #e6e1d7;
+  --chart-border: #ffffff;
+  --chart-tooltip: #ffffff;
+  --font-num: inherit;
+  --label-ls: 0.06em;
+}
+
+:root[data-theme="earth"].dark {
+  --bg: #171916;
+  --bg-elev: #21241f;
+  --card: #21241f;
+  --card-border: 1px solid #32362f;
+  --text: #f0eee8;
+  --sub: #a3a199;
+  --sep: #32362f;
+  --fill: #2a2e28;
+  --accent: #8abfa0;
+  --accent-text: #14241a;
+  --accent-soft: rgba(138, 191, 160, 0.14);
+  --accent-line: rgba(138, 191, 160, 0.28);
+  --danger: #f08a7c;
+  --danger-soft: rgba(240, 138, 124, 0.14);
+  --success: #8abfa0;
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.30);
+  --seg-shadow: 0 1px 2px rgba(0, 0, 0, 0.30);
+  --bar-bg: #1c1f1b;
+  --chart-gap: #32362f;
+  --chart-border: #21241f;
+  --chart-tooltip: #21241f;
+}
+
+:root[data-theme="swiss"] {
+  --bg: #fafafa;
+  --bg-elev: #ffffff;
+  --card: #ffffff;
+  --card-border: 1px solid #e2e2e5;
+  --card-blur: none;
+  --text: #0c0c0e;
+  --sub: #63636b;
+  --sep: #e2e2e5;
+  --fill: #f4f4f5;
+  --accent: #c93a18;
+  --accent-text: #ffffff;
+  --accent-soft: rgba(201, 58, 24, 0.08);
+  --accent-line: rgba(201, 58, 24, 0.30);
+  --danger: #c93a18;
+  --danger-soft: rgba(201, 58, 24, 0.08);
+  --success: #1c7a4b;
+  --radius: 6px;
+  --btn-radius: 4px;
+  --chip-radius: 4px;
+  --shadow: none;
+  --btn-shadow: none;
+  --seg-shadow: none;
+  --bar-bg: #ffffff;
+  --glow: none;
+  --chart-gap: #e2e2e5;
+  --chart-border: #ffffff;
+  --chart-tooltip: #ffffff;
+  --font-num: "SF Mono", "JetBrains Mono", ui-monospace, Consolas, monospace;
+  --label-ls: 0.12em;
+}
+
+:root[data-theme="swiss"].dark {
+  --bg: #0b0b0d;
+  --bg-elev: #141417;
+  --card: #141417;
+  --card-border: 1px solid #28282d;
+  --text: #f4f4f5;
+  --sub: #9a9aa3;
+  --sep: #28282d;
+  --fill: #1e1e22;
+  --accent: #ff6a45;
+  --accent-text: #140a07;
+  --accent-soft: rgba(255, 106, 69, 0.12);
+  --accent-line: rgba(255, 106, 69, 0.34);
+  --danger: #ff6a45;
+  --danger-soft: rgba(255, 106, 69, 0.12);
+  --success: #4cc38a;
+  --bar-bg: #101013;
+  --chart-gap: #28282d;
+  --chart-border: #141417;
+  --chart-tooltip: #141417;
+}
+
+:root[data-theme="quiet"] {
+  --bg: #0e1013;
+  --bg-elev: #171a1f;
+  --card: #171a1f;
+  --card-border: 1px solid rgba(255, 255, 255, 0.08);
+  --card-blur: none;
+  --text: #f2f4f7;
+  --sub: #9ba3b0;
+  --sep: rgba(255, 255, 255, 0.08);
+  --fill: #20242b;
+  --accent: #6e9bff;
+  --accent-text: #0e1013;
+  --accent-soft: rgba(110, 155, 255, 0.13);
+  --accent-line: rgba(110, 155, 255, 0.26);
+  --danger: #f87171;
+  --danger-soft: rgba(248, 113, 113, 0.14);
+  --success: #4cc38a;
+  --radius: 12px;
+  --btn-radius: 9px;
+  --chip-radius: 8px;
+  --shadow: 0 8px 24px rgba(0, 0, 0, 0.36);
+  --btn-shadow: none;
+  --seg-shadow: 0 1px 2px rgba(0, 0, 0, 0.30);
+  --bar-bg: #13161b;
+  --glow: none;
+  --chart-gap: #20242b;
+  --chart-border: #171a1f;
+  --chart-tooltip: #171a1f;
+  --font-num: "SF Mono", "JetBrains Mono", ui-monospace, Consolas, monospace;
+  --label-ls: 0.06em;
 }
 
 html,
@@ -48,13 +222,35 @@ body {
   -webkit-font-smoothing: antialiased;
   -webkit-tap-highlight-color: transparent;
   overscroll-behavior-y: none;
+  transition: background-color 0.24s ease, color 0.24s ease;
+}
+
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  background: var(--glow);
+  pointer-events: none;
+  z-index: 0;
+}
+
+#app {
+  position: relative;
+  z-index: 1;
+}
+
+.tabular-nums {
+  font-family: var(--font-num);
 }
 
 @layer components {
   .card {
     background: var(--card);
+    border: var(--card-border);
     border-radius: var(--radius);
     box-shadow: var(--shadow);
+    backdrop-filter: var(--card-blur);
+    -webkit-backdrop-filter: var(--card-blur);
   }
   .list-row {
     display: flex;
@@ -76,7 +272,7 @@ body {
     gap: 6px;
     min-height: 44px;
     padding: 0 16px;
-    border-radius: 12px;
+    border-radius: var(--btn-radius);
     font-weight: 500;
     transition: transform 0.12s ease, opacity 0.12s ease;
   }
@@ -86,7 +282,8 @@ body {
   }
   .btn-primary {
     background: var(--accent);
-    color: #fff;
+    color: var(--accent-text);
+    box-shadow: var(--btn-shadow);
   }
   .btn-soft {
     background: var(--accent-soft);
@@ -97,14 +294,14 @@ body {
     color: var(--text);
   }
   .btn-danger {
-    background: rgba(255, 59, 48, 0.12);
+    background: var(--danger-soft);
     color: var(--danger);
   }
   .btn-sm {
     min-height: 36px;
     padding: 0 12px;
     font-size: 14px;
-    border-radius: 10px;
+    border-radius: var(--btn-radius);
   }
   .textarea {
     padding: 12px 14px;
@@ -116,7 +313,7 @@ body {
     width: 100%;
     min-height: 44px;
     padding: 0 14px;
-    border-radius: 12px;
+    border-radius: var(--btn-radius);
     background: var(--fill);
     color: var(--text);
     border: 1px solid transparent;
@@ -132,7 +329,7 @@ body {
     align-items: center;
     gap: 6px;
     padding: 8px 14px;
-    border-radius: 999px;
+    border-radius: var(--chip-radius);
     background: var(--fill);
     font-size: 14px;
     white-space: nowrap;
@@ -140,12 +337,12 @@ body {
   .seg {
     display: inline-flex;
     padding: 3px;
-    border-radius: 10px;
+    border-radius: var(--btn-radius);
     background: var(--fill);
   }
   .seg > button {
     padding: 6px 16px;
-    border-radius: 8px;
+    border-radius: max(4px, calc(var(--btn-radius) - 3px));
     font-size: 14px;
     color: var(--text);
     opacity: 0.6;
@@ -153,7 +350,36 @@ body {
   .seg > button.on {
     background: var(--bg-elev);
     opacity: 1;
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+    box-shadow: var(--seg-shadow);
+  }
+  .theme-card {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px;
+    text-align: left;
+    border: 1px solid var(--sep);
+    border-radius: var(--btn-radius);
+    background: var(--fill);
+    transition: border-color 0.16s ease, background-color 0.16s ease;
+  }
+  .theme-card.on {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+  }
+  .sheet-panel {
+    background: var(--bg-elev);
+    border: var(--card-border);
+    border-bottom: none;
+    border-radius: var(--radius) var(--radius) 0 0;
+    box-shadow: var(--shadow);
+  }
+}
+
+@media (min-width: 768px) {
+  .sheet-panel {
+    border-bottom: var(--card-border);
+    border-radius: var(--radius);
   }
 }
 
@@ -163,6 +389,10 @@ body {
 }
 .tabbar {
   padding-bottom: env(safe-area-inset-bottom);
+  background: var(--bar-bg);
+  border-top: var(--card-border);
+  backdrop-filter: var(--card-blur);
+  -webkit-backdrop-filter: var(--card-blur);
 }
 
 /* 隐藏横向滚动条 */

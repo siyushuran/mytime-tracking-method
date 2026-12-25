@@ -305,6 +305,7 @@ func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
 		"rev":      rev,
 		"accepted": res.Accepted,
 		"rejected": len(res.Rejected),
+		"invalid":  res.Invalid,
 		"changes":  changes,
 		"serverAt": time.Now().UnixMilli(),
 	})
@@ -377,6 +378,10 @@ func (s *Server) exportCSV(w http.ResponseWriter, all []store.Entity, stamp stri
 		if e.Kind != "record" {
 			continue
 		}
+		// 时间异常的记录不进 CSV，否则会导出负时长
+		if !store.ValidRecordData(e.Data) {
+			continue
+		}
 		var rd recData
 		if json.Unmarshal(e.Data, &rd) != nil {
 			continue
@@ -419,19 +424,18 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 	}
 	changes := make([]store.Change, 0, len(b.Entities))
 	for _, e := range b.Entities {
-		if !store.Kinds[e.Kind] || e.ID == "" {
-			continue
-		}
 		changes = append(changes, store.Change{
 			ID: e.ID, Kind: e.Kind, Data: e.Data, UpdatedAt: e.UpdatedAt, Deleted: e.Deleted,
 		})
 	}
-	n, err := s.st.ForceImport(u.ID, changes)
+	// 过滤与计数都在 ForceImport 内部（acceptable 一处），这里不再预筛，
+	// 否则超长载荷会在第二处被静默丢弃，skipped 少报。
+	n, skipped, err := s.st.ForceImport(u.ID, changes)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "导入失败: "+err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"imported": n})
+	writeJSON(w, http.StatusOK, map[string]any{"imported": n, "skipped": skipped})
 }
 
 // ---------- 静态资源 ----------

@@ -2,14 +2,12 @@
 import { computed, ref } from 'vue'
 import { useChart, chartText } from '../utils/useChart'
 import { useDataStore } from '../stores/data'
-import { useThemeStore } from '../stores/theme'
 import type { DayPoint } from '../utils/stats'
 import { MIN, fmtDuration } from '../utils/time'
 
 const props = defineProps<{ points: DayPoint[]; categoryId?: string | null }>()
 
 const data = useDataStore()
-const theme = useThemeStore()
 const el = ref<HTMLElement | null>(null)
 
 const catIds = computed(() => {
@@ -54,7 +52,7 @@ const option = computed(() => {
     grid: { left: 36, right: 8, top: 12, bottom: 24 },
     tooltip: {
       trigger: 'axis',
-      backgroundColor: theme.isDark ? '#2c2c2e' : '#ffffff',
+      backgroundColor: t.tooltip,
       borderColor: t.sep,
       textStyle: { color: t.text, fontSize: 12 },
       formatter: (ps: any[]) => {

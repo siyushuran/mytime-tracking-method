@@ -42,7 +42,7 @@ async function submit() {
   if (!l || !a) return (error.value = '按钮名和活动名都要填')
   if (!categoryId.value) return (error.value = '选一个分类')
   const order = editId.value ? data.shortcuts.find((s) => s.id === editId.value)?.data.order : data.shortcuts.length
-  await data.save('shortcut', { label: l, activity: a, categoryId: categoryId.value, minutes: 30, order }, editId.value)
+  await data.save('shortcut', { label: l, activity: a, categoryId: categoryId.value, order }, editId.value)
   toast.show(editId.value ? '已更新' : '已添加')
   open.value = false
 }

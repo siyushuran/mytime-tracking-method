@@ -24,8 +24,7 @@ watch(
       >
         <Transition name="sheet" appear>
           <div
-            class="w-full md:max-w-lg max-h-[92vh] flex flex-col overflow-hidden rounded-t-[20px] md:rounded-[20px]"
-            style="background: var(--bg-elev)"
+            class="sheet-panel w-full md:max-w-lg max-h-[92vh] flex flex-col overflow-hidden"
           >
             <div class="flex items-center justify-between px-4 py-3 border-b" style="border-color: var(--sep)">
               <button class="text-sm t-sub px-1 py-1" @click="emit('close')">取消</button>

@@ -19,6 +19,8 @@ import { fmtDuration, fmtRangeLabel, fmtShort, rangeOf, shift, startOfDay } from
 
 const data = useDataStore()
 
+const now = () => Date.now() + data.serverOffset
+
 const period = ref<Period>('day')
 const cursor = ref(startOfDay(Date.now()))
 const drill = ref<string | null>(null)
@@ -32,16 +34,21 @@ const clips = computed(() => clipRecords(data.records, from.value, to.value))
 const buckets = computed(() => byCategory(clips.value))
 const total = computed(() => totalMs(clips.value))
 const gaps = computed(() =>
-  period.value === 'day' ? gapsOf(clips.value, from.value, dayCoverageEnd(from.value, to.value)) : []
+  period.value === 'day' ? gapsOf(clips.value, from.value, dayCoverageEnd(from.value, to.value, now())) : []
 )
 const unrecorded = computed(() => gaps.value.reduce((a, g) => a + g.ms, 0))
 const points = computed(() => dailySeries(clips.value, from.value, to.value))
-const ranking = computed(() => byActivity(clips.value, undefined, 10))
-const drillItems = computed(() => (drill.value ? byActivity(clips.value, drill.value, 20) : []))
+const categoryNames = computed(() =>
+  Object.fromEntries(Object.entries(data.categoryMap).map(([id, c]) => [id, c.data.name]))
+)
+const ranking = computed(() => byActivity(clips.value, undefined, 10, categoryNames.value))
+const drillItems = computed(() =>
+  drill.value ? byActivity(clips.value, drill.value, 20, categoryNames.value) : []
+)
 
 const coverage = computed(() => {
   const span = to.value - from.value
-  const covered = period.value === 'day' ? dayCoverageEnd(from.value, to.value) - from.value : span
+  const covered = period.value === 'day' ? dayCoverageEnd(from.value, to.value, now()) - from.value : span
   if (!covered) return 0
   return Math.min(1, total.value / covered)
 })

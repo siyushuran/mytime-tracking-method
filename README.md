@@ -4,7 +4,7 @@
 
 ## 功能（V2 标准版）
 
-- **双模式记录**：实时计时（启停/暂停）+ 事后补记（开始时间自动承接上一条结束时间）
+- **双模式记录**：实时计时（启停/暂停）+ 事后补记（顺延承接上一条结束时间，无空间时降级到最大空白段）
 - **记录编辑**：改起止时间、±5/±15 分钟微调、拆分、与下一条合并、删除
 - **分类 + 配色 + 标签 + 备注**，常用活动快捷按钮
 - **当日时间轴**：线性排列，空白段可点击直接补记
@@ -18,12 +18,14 @@
 
 ```
 main.go                 入口
-internal/store          SQLite 持久化（entities 通用实体表）
+internal/store          SQLite 持久化（entities 通用实体表）+ store_test.go
 internal/auth           bcrypt + HMAC JWT
 internal/server         API + 前端静态资源
 internal/webui          内嵌前端构建产物
 web/                    Vue 3 + Vite + TS + Pinia 前端
+web/tests/              领域纯函数单测（node:test + esbuild，46 用例）
 docs/plans.md           三版方案设计文档
+docs/backfill-requirement.md  补记领域规格与 37 条验收标准
 Dockerfile / docker-compose.yml
 ```
 
@@ -60,7 +62,7 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dis
 
 升级时只需覆盖上传新二进制并重启容器。
 
-- 容器监听 `8080`，数据落在挂载目录的 `data/mytime.db`（SQLite，WAL 模式）。
+- 容器监听 `8080`；方式 A 数据在 `./data/mytime.db`，方式 B 数据在 `<挂载目录>/data/mytime.db`（SQLite，WAL 模式）。
 - 反代：把域名 HTTPS 转发到 `NAS内网IP:8080`，并带上 `X-Forwarded-Proto: https`
   （Cookie 的 Secure 标记依赖它，否则 HTTPS 下会反复掉登录）。
 - 首次访问注册第一个账号，之后自助注册自动关闭（`ALLOW_REGISTER=true` 可放开）。
@@ -89,8 +91,11 @@ go run .
 # 前端（另开终端，自动代理 /api 到 127.0.0.1:8080）
 cd web && npm install && npm run dev
 
-# 类型检查 / 构建（构建产物写入 internal/webui/dist）
-cd web && npm run typecheck && npm run build
+# 类型检查 / 单测 / 构建（构建产物写入 internal/webui/dist）
+cd web && npm run typecheck && npm run test && npm run build
+
+# Go 单测
+go test ./...
 ```
 
 > Windows 上若 `vite build` 报 esbuild `Access is denied`，用项目内临时目录重试：
@@ -98,13 +103,14 @@ cd web && npm run typecheck && npm run build
 
 ## 同步机制
 
-1. 所有写操作先落本地 IndexedDB 并标记 dirty。
-2. 联网后 `POST /api/sync` 批量推送 dirty 实体，同时按 `since=rev` 拉回增量。
-3. 冲突按 `updatedAt` 记录级最后写入胜出；被覆盖的一方以服务端版本为准并提示。
-4. 运行中的计时器只存本地，停止时才生成记录，避免半成品在多端流转。
+1. 所有写操作先落本地 IndexedDB 并标记 dirty；记录写入前统一过分钟精度规范型闸门（`web/src/utils/record.ts`）。
+2. 联网后 `POST /api/sync` 批量推送 dirty 实体，同时按 `since=rev` 拉回增量与 `serverAt`。
+3. 冲突按 `updatedAt` 记录级最后写入胜出；服务端回传 `rejected` 版本覆盖本地、`invalid` id 标记时间异常（本地保留数据，不静默丢弃）。
+4. `serverAt` 用于时钟偏差校准：偏差 > 5 分钟时不信任服务端，改用本机时钟并提示。
+5. 运行中的计时器只存本地，停止时才生成记录，避免半成品在多端流转。
 
 ## 已知限制
 
-- 多端同时编辑同一条记录时，后写覆盖先写（不做字段级合并）。
+- 多端同时编辑同一条记录时，后写覆盖先写（不做字段级合并）；跨端并发产生的重叠按并集统计并在时间线标记、提供修正候选，详见 `docs/backfill-requirement.md`。
 - 页面级离线打开依赖浏览器缓存；完整 PWA 离线启动属于 V3 范围。
 - 统计聚合在前端本地计算（数据量级为个人规模）。

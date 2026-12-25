@@ -23,7 +23,11 @@ export interface Shortcut {
   label: string
   activity: string
   categoryId: string
-  minutes: number
+  /**
+   * @deprecated 决策 A1 之后不再参与计算：默认结束时间统一补满到 min(now, D24)，
+   * 快捷项不再用自己的默认时长。保留字段仅为兼容已存数据。
+   */
+  minutes?: number
   order?: number
 }
 
@@ -48,6 +52,8 @@ export interface SyncResponse {
   rev: number
   accepted: number
   rejected: number
+  /** 服务端判定非法而丢弃的记录 id（不写库、不参与 LWW） */
+  invalid?: string[]
   changes: Array<{
     id: string
     kind: Kind
