@@ -30,6 +30,9 @@ type Claims struct {
 	UID int64  `json:"uid"`
 	Sub string `json:"sub"`
 	Exp int64  `json:"exp"`
+	// Ver 令牌版本，与 users.token_ver 对应。改密码后版本推进，旧令牌立即失效；
+	// 缺省 0 兼容本版本之前签发的令牌（此时库里的 token_ver 也还是 0）。
+	Ver int64 `json:"ver,omitempty"`
 }
 
 // ErrInvalidToken 令牌无效或过期。
@@ -37,10 +40,10 @@ var ErrInvalidToken = errors.New("invalid token")
 
 func b64(b []byte) string { return base64.RawURLEncoding.EncodeToString(b) }
 
-// Sign 签发令牌。
-func Sign(secret []byte, uid int64, username string, ttl time.Duration) (string, error) {
+// Sign 签发令牌。ver 为用户当前的令牌版本。
+func Sign(secret []byte, uid int64, username string, ver int64, ttl time.Duration) (string, error) {
 	head := b64([]byte(`{"alg":"HS256","typ":"JWT"}`))
-	body, err := json.Marshal(Claims{UID: uid, Sub: username, Exp: time.Now().Add(ttl).Unix()})
+	body, err := json.Marshal(Claims{UID: uid, Sub: username, Exp: time.Now().Add(ttl).Unix(), Ver: ver})
 	if err != nil {
 		return "", err
 	}

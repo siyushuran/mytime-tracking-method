@@ -22,14 +22,19 @@ async function add() {
 
 async function remove(id: string) {
   if (!confirm('删除这个标签？已打的标签会一并移除。')) return
-  // 清掉记录上的引用
-  for (const r of data.records) {
-    if (r.data.tagIds?.includes(id)) {
-      await data.save('record', { ...r.data, tagIds: r.data.tagIds.filter((t) => t !== id) }, r.id)
-    }
+  // 记录原值，撤销时把标签和记录上的引用一起恢复
+  const affected = data.records.filter((r) => r.data.tagIds?.includes(id)).map((r) => ({ ...r }))
+  for (const r of affected) {
+    await data.save('record', { ...r.data, tagIds: r.data.tagIds.filter((t) => t !== id) }, r.id)
   }
-  await data.remove('tag', id)
-  toast.show('已删除')
+  const prev = await data.remove('tag', id)
+  toast.show('已删除', 'info', 6000, {
+    label: '撤销',
+    run: async () => {
+      await data.restore([prev, ...affected].filter(Boolean) as any)
+      toast.show('已恢复标签')
+    }
+  })
 }
 </script>
 

@@ -31,6 +31,23 @@ export function isValidRange(start: unknown, end: unknown): boolean {
 }
 
 /**
+ * 记录写入的结构性闸门（纯函数）：有限、end > start、分钟精度、归一化后 >= 1 分钟。
+ *
+ * 唯一实现，data.save 强制执行；界面在「会写两条」的操作（拆分）里先用它预检，
+ * 避免第一段已落库、第二段才被闸门拒绝而留下截断记录。
+ */
+export function prepareRecord(d: RecordData): RecordData {
+  if (!isValidRange(d?.start, d?.end)) {
+    throw new Error('记录起止时间无效：必须填写完整，且结束晚于开始')
+  }
+  const { start, end } = normalizeRange(d.start, d.end)
+  if (end - start < MIN) {
+    throw new Error('记录时长不足 1 分钟')
+  }
+  return { ...d, start, end }
+}
+
+/**
  * 规范化后的有效记录，按 start / end / id 稳定排序。
  * 顺延起点、下一条截断、重叠判定、统计 —— 一切派生计算的唯一输入。
  */
@@ -62,6 +79,8 @@ export interface RangeContext {
   records: Entity<RecordData>[]
   /** 编辑态排除自身 */
   selfId?: string
+  /** 额外排除的记录 id（合并下一条时排除被吞掉的那条） */
+  excludeIds?: string[]
   /** 进行中的计时器等动态占用区间，与已有记录同等参与重叠判定。 */
   reserved?: ReservedRange[]
 }
@@ -94,10 +113,13 @@ export function findOverlap(
   end: number,
   records: Entity<RecordData>[],
   selfId?: string,
-  reserved?: ReservedRange[]
+  reserved?: ReservedRange[],
+  excludeIds?: string[]
 ): Entity<RecordData> | null {
+  const skip = excludeIds?.length ? new Set(excludeIds) : null
   for (const r of records) {
     if (r.id === selfId) continue
+    if (skip?.has(r.id)) continue
     if (start < r.data.end && end > r.data.start) return r
   }
   for (const v of reserved ?? []) {
@@ -128,7 +150,7 @@ export function checkRange(start: number, end: number, ctx: RangeContext): Range
   if (start >= ctx.now || end > ctx.now) {
     return { code: 'future', message: '不能记录未来的时间' }
   }
-  const hit = findOverlap(start, end, ctx.records, ctx.selfId, ctx.reserved)
+  const hit = findOverlap(start, end, ctx.records, ctx.selfId, ctx.reserved, ctx.excludeIds)
   if (hit) {
     // 保留区间（进行中的计时）没有有限的右端点，不能套用「HH:MM–HH:MM」的格式
     const isReserved = hit.id.startsWith('reserved:')
@@ -188,6 +210,63 @@ export function overlappedIds(records: ReadonlyArray<Entity<RecordData>>): Set<s
     }
   }
   return out
+}
+
+/** 计时停止时的可保存片段计划。 */
+export interface PlannedSegment {
+  start: number
+  end: number
+  /** 与原始计时段相比被截短（冲突部分不记录） */
+  trimmed: boolean
+}
+export interface DroppedSegment {
+  start: number
+  end: number
+  reason: string
+}
+
+/**
+ * 计时停止前的求解：不是「冲突就拒绝」，而是算出还能记录哪些片段。
+ * - 与已有记录重叠的段：尝试截到冲突记录开始前；仍 >= 1 分钟且通过 checkRange 才保留。
+ * - 不足 1 分钟 / 未来时间：丢弃并说明原因。
+ * needsConfirm=true 表示有片段被截短或丢弃，必须先让用户确认再结束计时，不静默丢时间。
+ */
+export function planTimerRanges(
+  ranges: ReadonlyArray<{ start: number; end: number }>,
+  ctx: RangeContext
+): { keep: PlannedSegment[]; dropped: DroppedSegment[]; needsConfirm: boolean } {
+  const keep: PlannedSegment[] = []
+  const dropped: DroppedSegment[] = []
+  let needsConfirm = false
+  for (const raw of ranges) {
+    let norm: { start: number; end: number }
+    try {
+      norm = normalizeRange(raw.start, raw.end)
+      if (norm.end - norm.start < MIN) throw new Error('short')
+    } catch {
+      dropped.push({ start: raw.start, end: raw.end, reason: '不足 1 分钟，无法记录' })
+      continue
+    }
+    const issue = checkRange(norm.start, norm.end, ctx)
+    if (!issue) {
+      keep.push({ start: norm.start, end: norm.end, trimmed: false })
+      continue
+    }
+    if (issue.code === 'overlap') {
+      const conflictStart = issue.with.data.start
+      if (Number.isFinite(conflictStart) && conflictStart > norm.start) {
+        const cut = { start: norm.start, end: conflictStart }
+        if (cut.end - cut.start >= MIN && !checkRange(cut.start, cut.end, ctx)) {
+          keep.push({ start: cut.start, end: cut.end, trimmed: true })
+          needsConfirm = true
+          continue
+        }
+      }
+    }
+    dropped.push({ start: norm.start, end: norm.end, reason: issue.message })
+    needsConfirm = true
+  }
+  return { keep, dropped, needsConfirm }
 }
 
 /**

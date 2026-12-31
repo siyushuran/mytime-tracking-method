@@ -1,6 +1,6 @@
 import type { Entity, RecordData } from '../types'
 import { canonicalRecords, isValidRange, unionMs } from './record'
-import { MIN, startOfDay, startOfNextDay } from './time'
+import { MIN, addMonths, startOfDay, startOfMonth, startOfNextDay } from './time'
 
 export interface Clip {
   id: string
@@ -49,7 +49,13 @@ export interface Gap {
   ms: number
 }
 
-/** 未记录的空档（>= minMs）。 */
+/**
+ * 未记录的空档（>= minMs）。
+ *
+ * minMs 是**展示阈值**（时间线上不显示几分钟的碎空白，见 AC-25），不是统计阈值：
+ * 统计口径必须用 unrecordedMs，否则 3 分钟空白既不显示也不计入「未记录」，
+ * 「已记录 + 未记录 == 区间总长」在存在碎空白时就不成立了。
+ */
 export function gapsOf(clips: Clip[], from: number, to: number, minMs = 5 * MIN): Gap[] {
   const gaps: Gap[] = []
   let cursor = from
@@ -61,6 +67,15 @@ export function gapsOf(clips: Clip[], from: number, to: number, minMs = 5 * MIN)
   return gaps
 }
 
+/**
+ * 统计口径的未记录时长：区间总长减去并集覆盖，与展示阈值无关。
+ * 与 totalMs 同源（都用并集），保证「已记录 + 未记录 == 区间总长」恒成立。
+ */
+export function unrecordedMs(clips: Clip[], from: number, to: number): number {
+  if (to <= from) return 0
+  return Math.max(0, to - from - unionMs(clips))
+}
+
 export interface Bucket {
   key: string
   ms: number
@@ -69,9 +84,12 @@ export interface Bucket {
 }
 
 /**
- * 按分类聚合。
- * pct 的分母是「各分类相加之和」而非并集：重叠时之和会 > 1，
- * 这是诚实的 —— 同一时段确实被两件事同时占据。覆盖率（coverage）另用并集计算。
+ * 按分类聚合（投入时长口径：相加）。
+ *
+ * ms 是各分类时长相加，重叠时段会被两条记录各算一次，因此相加之和可能大于并集覆盖
+ * （totalMs）。pct 的分母就是这个相加之和，所以 **pct 之和恒为 1**；
+ * 「同一时段被两件事同时占据」体现在 ms 之和 > totalMs 上，而不是 pct 之和 > 1。
+ * 覆盖率（coverage）另用并集计算，两者口径不同，界面上分别标注。
  */
 export function byCategory(clips: Clip[]): Bucket[] {
   const m = new Map<string, { ms: number; count: number }>()
@@ -139,7 +157,8 @@ export interface DayPoint {
  *    违反「每日统计计入各自自然日」）。
  * 3. **total 用并集**，与 totalMs / gapsOf 同源，重叠不会凭空多出时长。
  *
- * byCat 保持相加：重叠时之和 > total，诚实反映「同一时段被两件事同时占据」。
+ * byCat 保持相加（投入时长口径）：重叠时各分类之和 > total，堆叠柱高因此可能超过
+ * 「已记录」。这是有意的 —— 趋势图看的是投入构成，覆盖时长另由 total 表达。
  */
 export function dailySeries(clips: Clip[], from: number, to: number): DayPoint[] {
   const sorted = [...clips].sort((a, b) => a.start - b.start)
@@ -159,6 +178,31 @@ export function dailySeries(clips: Clip[], from: number, to: number): DayPoint[]
     const byCat: Record<string, number> = {}
     for (const c of bucket) byCat[c.categoryId] = (byCat[c.categoryId] || 0) + (c.end - c.start)
     pts.push({ day, total: unionMs(bucket), byCat })
+  }
+  return pts
+}
+
+/**
+ * 每月时长序列（年报趋势用）。性质与 dailySeries 相同：
+ * 月边界用日历运算（startOfMonth/addMonths），跨月记录按月切分，total 用并集。
+ */
+export function monthlySeries(clips: Clip[], from: number, to: number): DayPoint[] {
+  const sorted = [...clips].sort((a, b) => a.start - b.start)
+  const pts: DayPoint[] = []
+  let i = 0
+  for (let month = startOfMonth(from); month < to; month = addMonths(month, 1)) {
+    const monthEnd = Math.min(addMonths(month, 1), to)
+    while (i < sorted.length && sorted[i].end <= month) i++
+    const bucket: Clip[] = []
+    for (let j = i; j < sorted.length && sorted[j].start < monthEnd; j++) {
+      const c = sorted[j]
+      const s = Math.max(c.start, month)
+      const e = Math.min(c.end, monthEnd)
+      if (e > s) bucket.push({ ...c, start: s, end: e })
+    }
+    const byCat: Record<string, number> = {}
+    for (const c of bucket) byCat[c.categoryId] = (byCat[c.categoryId] || 0) + (c.end - c.start)
+    pts.push({ day: month, total: unionMs(bucket), byCat })
   }
   return pts
 }

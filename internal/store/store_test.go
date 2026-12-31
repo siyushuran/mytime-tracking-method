@@ -2,6 +2,7 @@ package store
 
 import (
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"testing"
 )
@@ -131,6 +132,217 @@ func TestForceImportCountsEverySkip(t *testing.T) {
 	}
 	if skipped != 6 {
 		t.Fatalf("skipped = %d, want 6", skipped)
+	}
+}
+
+// 非 record 实体被校验丢弃时也必须回执：只回传 record id 会让前端照常清 dirty，
+// 分类/标签/快捷项就永远只留在本地，其他设备看不到，且用户毫无察觉。
+func TestPushReportsInvalidKeysForEveryKind(t *testing.T) {
+	s := newStore(t)
+	uid := mustUser(t, s)
+
+	res, err := s.Push(uid, []Change{
+		{ID: "good", Kind: "record", Data: json.RawMessage(`{"start":1,"end":2}`)},
+		{ID: "bad-time", Kind: "record", Data: json.RawMessage(`{"start":2,"end":1}`)},
+		{ID: "null-cat", Kind: "category", Data: json.RawMessage(`null`)},
+		{ID: "arr-tag", Kind: "tag", Data: json.RawMessage(`[1,2]`)},
+		{ID: "unknown-kind", Kind: "unknown", Data: json.RawMessage(`{}`)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Accepted != 1 {
+		t.Fatalf("accepted = %d, want 1", res.Accepted)
+	}
+	want := map[string]bool{
+		"record:bad-time": true,
+		"category:null-cat": true,
+		"tag:arr-tag":       true,
+		"unknown:unknown-kind": true,
+	}
+	if len(res.InvalidKeys) != len(want) {
+		t.Fatalf("invalidKeys = %v, want %v", res.InvalidKeys, want)
+	}
+	for _, k := range res.InvalidKeys {
+		if !want[k] {
+			t.Fatalf("unexpected invalid key %q", k)
+		}
+	}
+	// 兼容字段仍然只含记录 id
+	if len(res.Invalid) != 1 || res.Invalid[0] != "bad-time" {
+		t.Fatalf("invalid = %v, want [bad-time]", res.Invalid)
+	}
+}
+
+// 合并导入不删除备份外的实体；替换导入必须删除（写成墓碑，其他设备才能同步到）。
+func TestReplaceImportRemovesEntitiesMissingFromBackup(t *testing.T) {
+	s := newStore(t)
+	uid := mustUser(t, s)
+
+	if _, err := s.Push(uid, []Change{
+		{ID: "keep", Kind: "record", Data: json.RawMessage(`{"start":1,"end":2}`)},
+		{ID: "extra", Kind: "record", Data: json.RawMessage(`{"start":3,"end":4}`)},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	backup := []Change{{ID: "keep", Kind: "record", Data: json.RawMessage(`{"start":10,"end":20}`)}}
+
+	imported, skipped, err := s.ForceImport(uid, backup)
+	if err != nil || imported != 1 || skipped != 0 {
+		t.Fatalf("merge import = %d/%d/%v", imported, skipped, err)
+	}
+	all, err := s.All(uid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != 2 {
+		t.Fatalf("合并导入后实体数 = %d, want 2（不应删除备份外实体）", len(all))
+	}
+
+	imported, skipped, removed, err := s.ReplaceImport(uid, backup)
+	if err != nil || imported != 1 || skipped != 0 || removed != 1 {
+		t.Fatalf("replace import = %d/%d/%d/%v", imported, skipped, removed, err)
+	}
+	all, err = s.All(uid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != 1 || all[0].ID != "keep" {
+		t.Fatalf("替换导入后应只剩 keep，实际 %+v", all)
+	}
+	// 多余实体必须以墓碑形式存在（而不是物理删除），否则其他设备拉不到这次删除。
+	changes, rev, err := s.Pull(uid, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tombstone bool
+	for _, e := range changes {
+		if e.ID == "extra" && e.Deleted {
+			tombstone = true
+		}
+	}
+	if !tombstone || rev == 0 {
+		t.Fatalf("extra 应以墓碑形式可拉取，changes=%+v rev=%d", changes, rev)
+	}
+}
+
+// 替换导入的白名单只收合法条目：备份里的非法条目既不入库，也不该让服务端已有实体被误删。
+func TestReplaceImportIgnoresInvalidBackupEntries(t *testing.T) {
+	s := newStore(t)
+	uid := mustUser(t, s)
+
+	if _, err := s.Push(uid, []Change{
+		{ID: "server-only", Kind: "category", Data: json.RawMessage(`{"name":"服务端"}`)},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// 备份里同一 id 但 data 非法：它不会入库，也不能算进白名单。
+	imported, skipped, removed, err := s.ReplaceImport(uid, []Change{
+		{ID: "server-only", Kind: "category", Data: json.RawMessage(`null`)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if imported != 0 || skipped != 1 {
+		t.Fatalf("imported=%d skipped=%d, want 0/1", imported, skipped)
+	}
+	_ = removed
+	all, err := s.All(uid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != 1 {
+		t.Fatalf("服务端已有实体被误删：%+v", all)
+	}
+}
+
+// 改密码必须推进令牌版本，否则 90 天有效期内的旧 JWT 依然可用。
+func TestUpdatePasswordBumpsTokenVersion(t *testing.T) {
+	s := newStore(t)
+	uid := mustUser(t, s)
+
+	before, err := s.UserByID(uid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.TokenVer != 0 {
+		t.Fatalf("初始 token_ver = %d, want 0", before.TokenVer)
+	}
+	if err := s.UpdatePassword(uid, "new-hash"); err != nil {
+		t.Fatal(err)
+	}
+	after, err := s.UserByID(uid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.TokenVer != before.TokenVer+1 {
+		t.Fatalf("token_ver = %d, want %d", after.TokenVer, before.TokenVer+1)
+	}
+	if after.PwHash != "new-hash" {
+		t.Fatalf("pw_hash 未更新")
+	}
+}
+
+// 增量游标不变式：Pull 返回的 rev 之前不允许存在未返回的实体。
+// 实体查询与 `SELECT rev` 分成两条独立语句时，并发写入会让 rev 前进而 changes 落后，
+// 客户端把 lastRev 设成 res.rev 后就永久跳过那条增量。
+func TestPullNeverSkipsEntitiesUnderConcurrentWrites(t *testing.T) {
+	s := newStore(t)
+	uid := mustUser(t, s)
+
+	const writers = 4
+	const perWriter = 40
+	done := make(chan struct{})
+	for w := 0; w < writers; w++ {
+		go func(w int) {
+			defer func() { done <- struct{}{} }()
+			for i := 0; i < perWriter; i++ {
+				id := fmt.Sprintf("w%d-%d", w, i)
+				_, err := s.Push(uid, []Change{
+					{ID: id, Kind: "category", Data: json.RawMessage(`{"name":"x"}`)},
+				})
+				if err != nil {
+					t.Errorf("push: %v", err)
+					return
+				}
+			}
+		}(w)
+	}
+
+	seen := map[string]int64{}
+	for i := 0; i < 60; i++ {
+		changes, rev, err := s.Pull(uid, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range changes {
+			seen[e.ID] = e.Rev
+		}
+		// 不变式：所有 rev <= rev 的实体都必须在本次结果里
+		rows, err := s.db.Query(`SELECT id, rev FROM entities WHERE user_id=? AND rev<=?`, uid, rev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for rows.Next() {
+			var id string
+			var r int64
+			if err := rows.Scan(&id, &r); err != nil {
+				rows.Close()
+				t.Fatal(err)
+			}
+			if _, ok := seen[id]; !ok {
+				rows.Close()
+				t.Fatalf("实体 %s (rev=%d) 落在本次 rev=%d 之前却没被返回：增量被永久跳过", id, r, rev)
+			}
+		}
+		rows.Close()
+	}
+	for i := 0; i < writers; i++ {
+		<-done
+	}
+	if len(seen) != writers*perWriter {
+		t.Fatalf("累计看到 %d 个实体, want %d", len(seen), writers*perWriter)
 	}
 }
 

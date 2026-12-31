@@ -52,8 +52,14 @@ async function remove(id: string) {
     ? `有 ${used} 条记录属于该分类，删除后这些记录会显示为「未分类」。继续？`
     : '删除这个分类？'
   if (!confirm(msg)) return
-  await data.remove('category', id)
-  toast.show('已删除')
+  const prev = await data.remove('category', id)
+  toast.show('已删除，相关记录显示为「未分类」', 'info', 6000, {
+    label: '撤销',
+    run: async () => {
+      await data.restore(prev)
+      toast.show('已恢复分类')
+    }
+  })
 }
 </script>
 

@@ -5,8 +5,8 @@ import CategoryChips from './CategoryChips.vue'
 import { useDataStore } from '../stores/data'
 import { useTimerStore } from '../stores/timer'
 import { useToastStore } from '../stores/toast'
-import { checkRange } from '../utils/record'
-import { fmtTime } from '../utils/time'
+import { planTimerRanges, type DroppedSegment, type PlannedSegment } from '../utils/record'
+import { MIN, fmtDuration, fmtTime } from '../utils/time'
 
 const data = useDataStore()
 const timer = useTimerStore()
@@ -14,6 +14,8 @@ const toast = useToastStore()
 
 const activity = ref('')
 const categoryId = ref('')
+/** 停止时的冲突求解结果：需要用户确认才结束计时，取消则保留计时状态。 */
+const pending = ref<{ keep: PlannedSegment[]; dropped: DroppedSegment[] } | null>(null)
 
 const currentCat = computed(() => data.categoryMap[timer.state?.categoryId || ''])
 
@@ -33,31 +35,54 @@ function start() {
   activity.value = ''
 }
 
-async function stopAndSave() {
-  // 先校验再结束计时：区间与别处补记的记录重叠（另一台设备同步下来的）时，
-  // 不能既丢计时又写不进库，所以失败要保留计时状态让用户决定。
-  const range = timer.peek()
-  if (!range) return
-  const issue = checkRange(range.start, range.end, {
-    now: Date.now() + data.serverOffset,
-    records: data.records
-  })
-  if (issue) {
-    toast.show(`未记录：${issue.message}`, 'error', 5000)
-    return
-  }
+async function saveAndClose(keep: PlannedSegment[], dropped: DroppedSegment[]) {
   const res = timer.stop()
   if (!res) return
-  await data.save('record', {
-    activity: res.activity,
-    categoryId: res.categoryId,
-    tagIds: res.tagIds,
-    start: res.start,
-    end: res.end,
-    note: ''
-  })
-  toast.show('已记录')
+  for (const r of keep) {
+    await data.save('record', {
+      activity: res.activity,
+      categoryId: res.categoryId,
+      tagIds: res.tagIds,
+      start: r.start,
+      end: r.end,
+      note: ''
+    })
+  }
+  pending.value = null
+  const droppedMs = dropped.reduce((s, d) => s + Math.max(0, d.end - d.start), 0)
+  if (droppedMs > 0) {
+    toast.show(`已记录 ${keep.length} 段；另有 ${fmtDuration(droppedMs)} 因冲突或不足 1 分钟未记录`, 'error', 6000)
+  } else if (keep.length > 1) {
+    toast.show(`已记录 ${keep.length} 段（暂停期间的空档不计入）`)
+  } else {
+    toast.show('已记录')
+  }
 }
+
+async function stopAndSave() {
+  if (pending.value) return
+  const peeked = timer.peek()
+  if (!peeked) return
+  const now = Date.now() + data.serverOffset
+  const plan = planTimerRanges(peeked.ranges, { now, records: data.records })
+  if (!plan.keep.length) {
+    // 没有任何可保存片段：保留计时状态，并说明原因（不静默丢时间）
+    const reason = plan.dropped[0]?.reason || '没有可记录的时段'
+    toast.show(`未记录：${reason}。请调整已有记录或继续计时后再结束`, 'error', 6000)
+    return
+  }
+  if (plan.needsConfirm) {
+    // 有片段被截短/丢弃：先让用户看到将保存什么，确认才结束计时
+    pending.value = { keep: plan.keep, dropped: plan.dropped }
+    return
+  }
+  await saveAndClose(plan.keep, plan.dropped)
+}
+
+function cancelPending() {
+  pending.value = null
+}
+
 
 function discard() {
   if (!confirm('丢弃这次计时？')) return
@@ -89,14 +114,30 @@ function discard() {
             <span class="text-sm truncate">{{ timer.state?.activity || currentCat?.data.name || '未命名' }}</span>
           </div>
           <div class="text-xs t-sub mt-0.5">
-            {{ currentCat?.data.name || '未分类' }} · {{ fmtTime(timer.state?.startedAt || Date.now()) }} 起
+            {{ currentCat?.data.name || '未分类' }} · {{ fmtTime(timer.originAt || Date.now()) }} 起
           </div>
         </div>
         <div class="text-2xl font-medium tabular-nums shrink-0" style="font-variant-numeric: tabular-nums">
           {{ fmtElapsed(timer.elapsed) }}
         </div>
       </div>
-      <div class="flex gap-2 mt-3">
+      <div v-if="pending" class="mt-3 p-3 rounded-2xl space-y-2" style="background: var(--fill)">
+        <div class="text-xs font-medium" style="color: var(--danger)">计时区间与已有记录冲突，将只记录以下片段</div>
+        <div v-for="(r, i) in pending.keep" :key="`k${i}`" class="text-xs t-sub">
+          {{ fmtTime(r.start) }}–{{ fmtTime(r.end) }}（{{ fmtDuration(r.end - r.start) }}）
+          <span v-if="r.trimmed">· 已截短</span>
+        </div>
+        <div v-for="(r, i) in pending.dropped" :key="`d${i}`" class="text-xs" style="color: var(--danger)">
+          {{ fmtTime(r.start) }}–{{ fmtTime(r.end) }} 不记录：{{ r.reason }}
+        </div>
+        <div class="flex gap-2 pt-1">
+          <button class="btn btn-primary btn-sm flex-1" @click="saveAndClose(pending.keep, pending.dropped)">
+            确认记录 {{ pending.keep.length }} 段
+          </button>
+          <button class="btn btn-ghost btn-sm flex-1" @click="cancelPending">取消（继续计时）</button>
+        </div>
+      </div>
+      <div v-else class="flex gap-2 mt-3">
         <button v-if="timer.state?.running" class="btn btn-ghost flex-1" @click="timer.pause()">
           <Icon name="pause" :size="18" /> 暂停
         </button>

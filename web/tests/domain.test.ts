@@ -1,10 +1,25 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { Entity, RecordData } from '../src/types'
+import { cardSpec, daysCovered, editionOf, fmtCardDuration, fmtNo, nextEdition, stableNo } from '../src/utils/card'
 import { computeBackfillRange } from '../src/utils/backfill'
-import { canonicalRecords, checkRange, isValidRange, normalizeRange, overlappedIds, resolveConflict, unionMs } from '../src/utils/record'
-import { clipRecords, dailySeries, gapsOf, totalMs } from '../src/utils/stats'
-import { MIN, addDays, calibrateOffset, fromLocalInput, rangeOf, shift, startOfDay, startOfNextDay } from '../src/utils/time'
+import { layoutDayBlocks, minuteOfDayIn, minuteToTs, minuteToY, yToMinute } from '../src/utils/calendar'
+import { canonicalRecords, checkRange, isValidRange, normalizeRange, overlappedIds, planTimerRanges, prepareRecord, resolveConflict, unionMs } from '../src/utils/record'
+import { clipRecords, dailySeries, gapsOf, byCategory, monthlySeries, totalMs, unrecordedMs } from '../src/utils/stats'
+import { keysToClear, nextStamp } from '../src/utils/sync'
+import {
+  MIN,
+  addDays,
+  calibrateOffset,
+  fromLocalInput,
+  fromTimeInput,
+  isNextDay,
+  rangeOf,
+  shift,
+  startOfDay,
+  startOfNextDay,
+  toTimeInput
+} from '../src/utils/time'
 
 /** 本地时间构造，测试结果不依赖运行机器的时区。 */
 const at = (y: number, m: number, d: number, h = 0, mi = 0, s = 0, ms = 0) =>
@@ -434,4 +449,342 @@ test('计时器区间与已有记录重叠时，编辑不被 reserved 二次拦�
   const ctx = { now: NOW, records, selfId: 'a', reserved: alreadyOverlapping ? undefined : RUNNING }
   // 缩短到计时起点之前可以保存
   assert.equal(checkRange(at(2026, 12, 25, 8, 0), at(2026, 12, 25, 9, 30), ctx), null)
+})
+
+// ---------- 日历网格 ----------
+
+test('次日零点映射为 1440 分钟而非 0', () => {
+  const day = at(2026, 12, 25)
+  assert.equal(minuteOfDayIn(at(2026, 12, 25, 0, 0), day), 0)
+  assert.equal(minuteOfDayIn(at(2026, 12, 25, 23, 45), day), 1425)
+  assert.equal(minuteOfDayIn(at(2026, 12, 26, 0, 0), day), 1440)
+  assert.equal(minuteToTs(day, 1440), at(2026, 12, 26, 0, 0))
+  assert.equal(minuteToTs(day, 615), at(2026, 12, 25, 10, 15))
+})
+
+test('墙钟分钟与像素互转按 15 分钟吸附并夹在当天内', () => {
+  assert.equal(minuteToY(60, 48), 48)
+  assert.equal(yToMinute(48, 48), 60)
+  assert.equal(yToMinute(48 * 1.1, 48), 60, '不超过半格应吸附到 60 分')
+  assert.equal(yToMinute(48 * 1.13, 48), 75, '超过半格应吸附到 75 分')
+  assert.equal(yToMinute(-100, 48), 0)
+  assert.equal(yToMinute(99999, 48), 1440)
+})
+
+test('重叠簇并排泳道，非重叠簇复用第 0 泳道', () => {
+  const items = [
+    { start: 60, end: 180 },  // .cluster A lane 0
+    { start: 120, end: 240 }, // cluster A lane 1
+    { start: 180, end: 300 }, // cluster A lane 0（与上一条端点相接不重叠）
+    { start: 600, end: 660 }, // cluster B lane 0
+    { start: 610, end: 670 }  // cluster B lane 1
+  ]
+  const laid = layoutDayBlocks(items)
+  assert.equal(laid.length, 5)
+  assert.deepEqual(laid.slice(0, 3).map((b) => [b.lane, b.lanes]), [[0, 2], [1, 2], [0, 2]])
+  assert.deepEqual(laid.slice(3).map((b) => [b.lane, b.lanes]), [[0, 2], [1, 2]])
+})
+
+test('单个无重叠记录独占整列宽度', () => {
+  const laid = layoutDayBlocks([{ start: 0, end: 60 }, { start: 60, end: 120 }])
+  assert.deepEqual(laid.map((b) => [b.lane, b.lanes]), [[0, 1], [0, 1]])
+})
+
+// ---------- 时间输入框（只显示时分） ----------
+
+test('HH:mm 解析到锚点日，次日开关平移一天', () => {
+  const day = at(2026, 12, 25)
+  assert.equal(fromTimeInput(day, '23:30'), at(2026, 12, 25, 23, 30))
+  assert.equal(fromTimeInput(day, '00:30', true), at(2026, 12, 26, 0, 30))
+  assert.equal(fromTimeInput(at(2026, 12, 26, 8, 0), '09:15'), at(2026, 12, 26, 9, 15))
+})
+
+test('HH:mm 与时间戳往返一致，非法输入返回 NaN', () => {
+  const day = at(2026, 12, 25)
+  const ts = at(2026, 12, 25, 14, 5)
+  assert.equal(fromTimeInput(day, toTimeInput(ts)), ts)
+  assert.equal(toTimeInput(NaN), '')
+  assert.ok(Number.isNaN(fromTimeInput(day, '')))
+  assert.ok(Number.isNaN(fromTimeInput(day, '10:00:30')))
+  assert.ok(Number.isNaN(fromTimeInput(day, '24:00')))
+  assert.ok(Number.isNaN(fromTimeInput(day, '10:60')))
+})
+
+test('跨日判定按自然日，不依赖 24 小时时长', () => {
+  assert.equal(isNextDay(at(2026, 12, 25, 23, 30), at(2026, 12, 26, 0, 30)), true)
+  assert.equal(isNextDay(at(2026, 12, 25, 23, 30), at(2026, 12, 25, 23, 59)), false)
+  assert.equal(isNextDay(NaN, at(2026, 12, 26, 0, 30)), false)
+})
+
+// ---------- 时间藏卡 ----------
+
+test('藏家编号对同一用户名稳定，编号格式固定 4 位', () => {
+  assert.equal(stableNo('alice'), stableNo('alice'))
+  assert.notEqual(stableNo('alice'), stableNo('bob'))
+  assert.ok(stableNo('alice') >= 1 && stableNo('alice') <= 9999)
+  assert.match(fmtNo(14), /^No\. 0014$/)
+})
+
+test('卡面档位按累计时长划分，并给出下一档差值', () => {
+  assert.equal(editionOf(0), 'silver')
+  assert.equal(editionOf(99 * 60 * MIN), 'silver')
+  assert.equal(editionOf(100 * 60 * MIN), 'platinum')
+  assert.equal(editionOf(500 * 60 * MIN), 'gold')
+  assert.deepEqual(nextEdition('silver'), { edition: 'platinum', hoursLeft: 100 })
+  assert.equal(nextEdition('gold'), null)
+  assert.equal(fmtCardDuration(128 * 60 * MIN + 40 * MIN), '128 小时 40 分')
+  assert.equal(fmtCardDuration(40 * MIN), '40 分')
+})
+
+test('藏卡统计用并集时长与日历天数，跨日记录两端都计入', () => {
+  const list = [
+    { ...rec(at(2026, 12, 25, 9, 0), at(2026, 12, 25, 10, 0)), data: { activity: '阅读', categoryId: 'c1', tagIds: [], start: at(2026, 12, 25, 9, 0), end: at(2026, 12, 25, 10, 0) } },
+    { ...rec(at(2026, 12, 25, 9, 30), at(2026, 12, 25, 11, 0)), data: { activity: '写作', categoryId: 'c2', tagIds: [], start: at(2026, 12, 25, 9, 30), end: at(2026, 12, 25, 11, 0) } },
+    { ...rec(at(2026, 12, 26, 23, 0), at(2026, 12, 27, 1, 0)), data: { activity: '阅读', categoryId: 'c1', tagIds: [], start: at(2026, 12, 26, 23, 0), end: at(2026, 12, 27, 1, 0) } }
+  ]
+  const spec = cardSpec('alice', list, { c1: { id: 'c1', kind: 'category', data: { name: '学习', color: '#000' }, updatedAt: 0, deleted: false } })
+  assert.equal(spec.totalMs, 4 * 60 * MIN) // 2h 并集 + 2h 跨日
+  assert.equal(spec.count, 3)
+  assert.equal(spec.days, 3)
+  assert.equal(daysCovered(list), 3)
+  assert.equal(spec.since, at(2026, 12, 25))
+  assert.equal(spec.topActivity, '阅读') // 1h + 2h > 写作 1.5h
+  assert.equal(spec.topCategory, '学习')
+  assert.equal(spec.edition, 'silver')
+})
+
+// ---------- 同步回执：丢更新的根因在「清 dirty 的条件」 ----------
+
+test('同步期间编辑同一实体：保留 dirty，新修改才会被再次推送', () => {
+  const pending = [{ key: 'record:a', updatedAt: 100 }]
+  // 请求飞行途中用户又改了一次，版本前进到 200
+  const current = () => ({ updatedAt: 200, dirty: true })
+  const acked = new Set(['record:a'])
+  assert.deepEqual(keysToClear(pending, current, acked, new Set()), [], '版本已变，不能清 dirty')
+})
+
+test('服务端已回执且版本未变：清 dirty', () => {
+  const pending = [{ key: 'record:a', updatedAt: 100 }]
+  const current = () => ({ updatedAt: 100, dirty: true })
+  assert.deepEqual(keysToClear(pending, current, new Set(['record:a']), new Set()), ['record:a'])
+})
+
+test('服务端既没回传也没判非法：无回执，保留 dirty 等下次重推', () => {
+  const pending = [{ key: 'category:c', updatedAt: 100 }]
+  const current = () => ({ updatedAt: 100, dirty: true })
+  assert.deepEqual(keysToClear(pending, current, new Set(), new Set()), [], '静默丢弃必须变成保留重推')
+})
+
+test('被判非法的条目清 dirty（避免每轮重推同一个被拒载荷），数据仍留在本地', () => {
+  const pending = [{ key: 'category:c', updatedAt: 100 }]
+  const current = () => ({ updatedAt: 100, dirty: true })
+  assert.deepEqual(keysToClear(pending, current, new Set(), new Set(['category:c'])), ['category:c'])
+})
+
+test('本地已经不再 dirty 的条目不重复处理', () => {
+  const pending = [{ key: 'record:a', updatedAt: 100 }]
+  const current = () => ({ updatedAt: 100, dirty: false })
+  assert.deepEqual(keysToClear(pending, current, new Set(['record:a']), new Set()), [])
+})
+
+test('时钟回拨时本地写入仍严格新于已知版本（否则删除会被服务端判为旧版本而复活）', () => {
+  assert.equal(nextStamp(1000, 5000), 5001, '回拨后必须以已知版本 +1 胜出')
+  assert.equal(nextStamp(9000, 5000), 9000, '正常时钟直接用 now')
+  assert.equal(nextStamp(9000), 9000, '无已知版本时用 now')
+})
+
+// ---------- 合并下一条：校验必须排除被吞掉的那条 ----------
+
+test('mergeNext 校验排除 next 本身，否则合并 100% 被判重叠', () => {
+  const self = rec(at(2026, 12, 25, 8, 0), at(2026, 12, 25, 9, 0), 'self')
+  const next = rec(at(2026, 12, 25, 9, 0), at(2026, 12, 25, 10, 0), 'next')
+  const records = canonicalRecords([self, next])
+  const mergedStart = at(2026, 12, 25, 8, 0)
+  const mergedEnd = at(2026, 12, 25, 10, 0)
+
+  // 旧行为：不排除 next → 必然 overlap
+  const withoutExclude = checkRange(mergedStart, mergedEnd, { now: NOW, records, selfId: 'self' })
+  assert.equal(withoutExclude?.code, 'overlap', '不排除 next 时必然冲突（这正是旧实现的 bug）')
+
+  // 修复后：排除 next，合并区间合法
+  const withExclude = checkRange(mergedStart, mergedEnd, {
+    now: NOW,
+    records,
+    selfId: 'self',
+    excludeIds: ['next']
+  })
+  assert.equal(withExclude, null)
+})
+
+test('excludeIds 不影响对其他记录的重叠判定', () => {
+  const self = rec(at(2026, 12, 25, 8, 0), at(2026, 12, 25, 9, 0), 'self')
+  const next = rec(at(2026, 12, 25, 9, 0), at(2026, 12, 25, 10, 0), 'next')
+  const third = rec(at(2026, 12, 25, 10, 30), at(2026, 12, 25, 11, 0), 'third')
+  const records = canonicalRecords([self, next, third])
+  const issue = checkRange(at(2026, 12, 25, 8, 0), at(2026, 12, 25, 11, 0), {
+    now: at(2026, 12, 25, 12, 0),
+    records,
+    selfId: 'self',
+    excludeIds: ['next']
+  })
+  assert.equal(issue?.code, 'overlap')
+  assert.equal(issue?.with.id, 'third')
+})
+
+// ---------- 结构闸门（拆分预检） ----------
+
+test('prepareRecord 归一化到分钟并拒绝不足 1 分钟的区间', () => {
+  const out = prepareRecord({
+    activity: '',
+    categoryId: 'c',
+    tagIds: [],
+    start: at(2026, 12, 25, 10, 0, 30),
+    end: at(2026, 12, 25, 10, 30, 12),
+    note: ''
+  })
+  assert.equal(out.start, at(2026, 12, 25, 10, 0))
+  assert.equal(out.end, at(2026, 12, 25, 10, 30))
+
+  assert.throws(() =>
+    prepareRecord({
+      activity: '',
+      categoryId: 'c',
+      tagIds: [],
+      start: at(2026, 12, 25, 10, 0, 10),
+      end: at(2026, 12, 25, 10, 0, 50),
+      note: ''
+    })
+  )
+})
+
+// ---------- 统计口径：展示阈值 ≠ 统计阈值 ----------
+
+test('未记录时长用统计口径：碎空白不显示但必须计入', () => {
+  const clips = clipRecords(
+    [rec(at(2026, 12, 25, 0, 0), at(2026, 12, 25, 7, 58)), rec(at(2026, 12, 25, 8, 1), at(2026, 12, 25, 10, 0))],
+    at(2026, 12, 25, 0, 0),
+    at(2026, 12, 25, 10, 0)
+  )
+  const from = at(2026, 12, 25, 0, 0)
+  const to = at(2026, 12, 25, 10, 0)
+  // 展示：3 分钟空白不画条（AC-25）
+  assert.equal(gapsOf(clips, from, to).length, 0)
+  // 统计：已记录 + 未记录 == 区间总长
+  assert.equal(totalMs(clips) + unrecordedMs(clips, from, to), to - from)
+})
+
+test('未记录时长在重叠时也不重复计（与并集同源）', () => {
+  const clips = clipRecords(
+    [
+      rec(at(2026, 12, 25, 8, 0), at(2026, 12, 25, 10, 0), 'a'),
+      rec(at(2026, 12, 25, 9, 30), at(2026, 12, 25, 11, 0), 'b')
+    ],
+    at(2026, 12, 25, 0, 0),
+    at(2026, 12, 25, 12, 0)
+  )
+  const from = at(2026, 12, 25, 0, 0)
+  const to = at(2026, 12, 25, 12, 0)
+  assert.equal(totalMs(clips) + unrecordedMs(clips, from, to), to - from)
+})
+
+test('byCategory 的 pct 之和恒为 1（分母就是相加之和）', () => {
+  const clips = clipRecords(
+    [
+      rec(at(2026, 12, 25, 8, 0), at(2026, 12, 25, 10, 0), 'a'),
+      rec(at(2026, 12, 25, 9, 30), at(2026, 12, 25, 11, 0), 'b')
+    ],
+    at(2026, 12, 25, 0, 0),
+    at(2026, 12, 25, 12, 0)
+  )
+  const buckets = byCategory(clips)
+  const sum = buckets.reduce((a, b) => a + b.pct, 0)
+  assert.ok(Math.abs(sum - 1) < 1e-9, `pct 之和 = ${sum}，应为 1`)
+  // 相加之和大于并集覆盖：口径差异体现在 ms 上
+  const additive = buckets.reduce((a, b) => a + b.ms, 0)
+  assert.ok(additive > totalMs(clips), '重叠时相加之和必须大于并集')
+})
+
+// ---------- 计时停止求解 ----------
+
+test('计时无冲突时原样保存，不需要确认', () => {
+  const plan = planTimerRanges([{ start: at(2026, 12, 25, 9, 0, 20), end: at(2026, 12, 25, 9, 45, 40) }], {
+    now: NOW,
+    records: [rec(at(2026, 12, 25, 8, 0), at(2026, 12, 25, 9, 0))]
+  })
+  assert.equal(plan.needsConfirm, false)
+  assert.deepEqual(plan.keep, [{ start: at(2026, 12, 25, 9, 0), end: at(2026, 12, 25, 9, 45), trimmed: false }])
+  assert.equal(plan.dropped.length, 0)
+})
+
+test('计时与已有记录重叠时截短到冲突开始，并标记需要确认', () => {
+  const plan = planTimerRanges([{ start: at(2026, 12, 25, 8, 30), end: at(2026, 12, 25, 10, 0) }], {
+    now: NOW,
+    records: [rec(at(2026, 12, 25, 9, 0), at(2026, 12, 25, 9, 30))]
+  })
+  assert.equal(plan.needsConfirm, true)
+  assert.deepEqual(plan.keep, [{ start: at(2026, 12, 25, 8, 30), end: at(2026, 12, 25, 9, 0), trimmed: true }])
+})
+
+test('冲突覆盖整段计时则丢弃该段，不足 1 分钟也丢弃', () => {
+  const plan = planTimerRanges(
+    [
+      { start: at(2026, 12, 25, 9, 10), end: at(2026, 12, 25, 9, 50) },
+      { start: at(2026, 12, 25, 8, 0, 10), end: at(2026, 12, 25, 8, 0, 50) }
+    ],
+    { now: NOW, records: [rec(at(2026, 12, 25, 9, 0), at(2026, 12, 25, 10, 0))] }
+  )
+  assert.equal(plan.keep.length, 0)
+  assert.equal(plan.dropped.length, 2)
+  assert.equal(plan.needsConfirm, true)
+  assert.ok(plan.dropped.some((d) => d.reason.includes('不足 1 分钟')))
+  assert.ok(plan.dropped.some((d) => d.reason.includes('重叠')))
+})
+
+test('多段计时中只截短冲突段，其他段照常保留', () => {
+  const plan = planTimerRanges(
+    [
+      { start: at(2026, 12, 25, 7, 0), end: at(2026, 12, 25, 8, 0) },
+      { start: at(2026, 12, 25, 9, 30), end: at(2026, 12, 25, 10, 0) }
+    ],
+    { now: NOW, records: [rec(at(2026, 12, 25, 9, 0), at(2026, 12, 25, 9, 40))] }
+  )
+  assert.equal(plan.keep.length, 1)
+  assert.equal(plan.keep[0].start, at(2026, 12, 25, 7, 0))
+  assert.equal(plan.dropped.length, 1)
+  assert.equal(plan.dropped[0].start, at(2026, 12, 25, 9, 30))
+})
+
+// ---------- 月报：按月分桶 ----------
+
+test('monthlySeries 按月分桶且跨月记录被切到各自月份', () => {
+  const from = at(2026, 1, 1)
+  const to = at(2026, 3, 1)
+  const clips = clipRecords(
+    [
+      rec(at(2026, 1, 31, 23, 0), at(2026, 2, 1, 1, 0)),
+      rec(at(2026, 2, 10, 8, 0), at(2026, 2, 10, 10, 0))
+    ],
+    from,
+    to
+  )
+  const pts = monthlySeries(clips, from, to)
+  assert.equal(pts.length, 2, '1 月与 2 月各一个桶')
+  assert.equal(pts[0].day, at(2026, 1, 1))
+  assert.equal(pts[1].day, at(2026, 2, 1))
+  // 跨月记录 1 月只算 1 小时
+  assert.equal(pts[0].total, 60 * MIN)
+  // 2 月包含跨月的 1 小时 + 2 小时
+  assert.equal(pts[1].total, 3 * 60 * MIN)
+  // 1 月 + 2 月并集 == 总记录并集
+  assert.equal(pts.reduce((a, p) => a + p.total, 0), totalMs(clips))
+})
+
+test('monthlySeries 桶边界用日历月，不产生 31 天漂移', () => {
+  const from = at(2026, 1, 15)
+  const to = at(2026, 4, 1)
+  const pts = monthlySeries([], from, to)
+  assert.deepEqual(
+    pts.map((p) => new Date(p.day).getMonth() + 1),
+    [1, 2, 3]
+  )
 })

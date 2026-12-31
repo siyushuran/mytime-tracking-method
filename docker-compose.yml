@@ -10,8 +10,10 @@ services:
       TZ: Asia/Shanghai
       ADDR: ":8080"
       DATA_DIR: /data
-      # 固定密钥：重启后登录态不失效。改成你自己的随机串。
-      JWT_SECRET: ${JWT_SECRET:-please-change-me}
+      # 固定密钥：重启后登录态不失效。必须显式提供 —— 不给默认值。
+      # 缺省即失败（fail-fast）：公开的默认密钥可让任何人伪造令牌读写全部数据。
+      # 生成：echo "JWT_SECRET=$(openssl rand -hex 32)" > .env
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET 未设置，请先创建 .env（见 README）}
       # 首个账号注册后自动关闭自助注册；需要开放时设为 true
       ALLOW_REGISTER: "false"
     volumes:

@@ -3,6 +3,8 @@ const props = withDefaults(defineProps<{ name: string; size?: number }>(), { siz
 
 const P: Record<string, string> = {
   clock: 'M12 7v5l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z',
+  calendar: 'M3 5h18v16H3zM3 9h18M8 3v4M16 3v4',
+  minus: 'M5 12h14',
   chart: 'M4 20V10M10 20V4M16 20v-7M22 20H2',
   gear: 'M4 7h10M18 7h2M4 17h4M12 17h8M14 4v6M8 14v6',
   plus: 'M12 5v14M5 12h14',
@@ -30,7 +32,8 @@ const P: Record<string, string> = {
   user: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM5 20a7 7 0 0 1 14 0',
   bolt: 'M13 2 4 14h7l-1 8 9-12h-7l1-8Z',
   list: 'M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01',
-  search: 'M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16ZM21 21l-4.3-4.3'
+  search: 'M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16ZM21 21l-4.3-4.3',
+  card: 'M3 7a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Zm0 4h18M7 15h3'
 }
 </script>
 

@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 import { useChart, chartText } from '../utils/useChart'
 import { useDataStore } from '../stores/data'
+import { unionMs } from '../utils/record'
 import type { Clip, Gap } from '../utils/stats'
 import { fmtDuration, fmtTime } from '../utils/time'
 
@@ -10,7 +11,12 @@ const props = defineProps<{ clips: Clip[]; gaps: Gap[] }>()
 const data = useDataStore()
 const el = ref<HTMLElement | null>(null)
 
-const total = computed(() => props.clips.reduce((a, c) => a + (c.end - c.start), 0))
+/**
+ * 中心数字用并集，与页头「已记录」「记录率」同源。
+ * 旧实现用相加，重叠时中心会比页头多出一截，同一屏两个口径不同的「已记录」。
+ * 环形扇区仍按记录逐条画（重叠时段会重复占角度），它表达的是时间分布而非总量。
+ */
+const total = computed(() => unionMs(props.clips))
 
 const option = computed(() => {
   const t = chartText()

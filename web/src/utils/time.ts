@@ -194,7 +194,7 @@ export function fromLocalInput(v: string): number {
 }
 
 export function toTimeInput(ts: number): string {
-  return fmtTime(ts)
+  return Number.isFinite(ts) ? fmtTime(ts) : ''
 }
 
 /** 把 "HH:mm" 应用到某一天上 */
@@ -203,6 +203,22 @@ export function applyTime(dayTs: number, hhmm: string): number {
   const d = new Date(startOfDay(dayTs))
   d.setHours(h || 0, m || 0, 0, 0)
   return d.getTime()
+}
+
+/**
+ * 把 <input type="time"> 的 "HH:mm" 解析到锚点日（nextDay 表示次日）。
+ * 与 fromLocalInput 同样要求完整格式，非法返回 NaN，禁止静默回退到当前时刻。
+ */
+export function fromTimeInput(dayTs: number, hhmm: string, nextDay = false): number {
+  if (!/^\d{2}:\d{2}$/.test(hhmm || '')) return NaN
+  const [h, m] = hhmm.split(':').map(Number)
+  if (h > 23 || m > 59) return NaN
+  return applyTime(nextDay ? startOfNextDay(dayTs) : startOfDay(dayTs), hhmm)
+}
+
+/** end 是否落在 start 所在自然日之后（跨日记录） */
+export function isNextDay(start: number, end: number): boolean {
+  return Number.isFinite(start) && Number.isFinite(end) && startOfDay(end) > startOfDay(start)
 }
 
 export function uid(): string {

@@ -25,7 +25,8 @@ async function submit() {
   try {
     if (mode.value === 'login') await auth.login(username.value.trim(), password.value)
     else await auth.register(username.value.trim(), password.value)
-    await data.init()
+    // 传 uid：另一个账号登录时清掉旧账号缓存；同一账号重新登录则保留未同步的离线数据。
+    await data.init(auth.user?.id)
     data.startAutoSync()
     void data.syncNow()
     router.push('/')

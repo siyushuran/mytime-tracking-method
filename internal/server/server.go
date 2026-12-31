@@ -9,6 +9,8 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"path"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -22,6 +24,8 @@ type Config struct {
 	Secret        []byte
 	AllowRegister bool
 	Static        fs.FS
+	// BackupDir 为替换恢复前自动快照的落盘目录；为空时跳过（测试或旧调用）。
+	BackupDir string
 }
 
 type ctxKey int
@@ -30,14 +34,15 @@ const userKey ctxKey = 1
 
 // Server HTTP 服务。
 type Server struct {
-	st  *store.Store
-	cfg Config
-	mux *http.ServeMux
+	st      *store.Store
+	cfg     Config
+	mux     *http.ServeMux
+	limiter *rateLimiter
 }
 
 // New 创建服务并注册路由。
 func New(st *store.Store, cfg Config) *Server {
-	s := &Server{st: st, cfg: cfg, mux: http.NewServeMux()}
+	s := &Server{st: st, cfg: cfg, mux: http.NewServeMux(), limiter: newRateLimiter()}
 	s.routes()
 	return s
 }
@@ -108,6 +113,11 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 			writeErr(w, http.StatusUnauthorized, "账号不存在")
 			return
 		}
+		// 令牌版本不匹配 = 密码已改过，签发于改密之前的令牌一律作废。
+		if claims.Ver != u.TokenVer {
+			writeErr(w, http.StatusUnauthorized, "登录已过期，请重新登录")
+			return
+		}
 		next(w, r.WithContext(context.WithValue(r.Context(), userKey, u)))
 	}
 }
@@ -156,6 +166,11 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	if !guardCSRF(w, r) {
 		return
 	}
+	s.limiter.prune()
+	if !s.limiter.allow("ip:"+clientIP(r), ipLimit, limitWindow) {
+		writeErr(w, http.StatusTooManyRequests, "尝试过于频繁，请几分钟后再试")
+		return
+	}
 	var c creds
 	if err := readJSON(r, &c); err != nil || !validCreds(c) {
 		writeErr(w, http.StatusBadRequest, "用户名 2-32 字符，密码至少 6 位")
@@ -181,7 +196,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, "用户名已存在")
 		return
 	}
-	token, _ := auth.Sign(s.cfg.Secret, u.ID, u.Username, 90*24*time.Hour)
+	token, _ := auth.Sign(s.cfg.Secret, u.ID, u.Username, u.TokenVer, 90*24*time.Hour)
 	s.setCookie(w, r, token)
 	writeJSON(w, http.StatusOK, map[string]any{"id": u.ID, "username": u.Username, "rev": int64(0)})
 }
@@ -190,17 +205,33 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if !guardCSRF(w, r) {
 		return
 	}
+	s.limiter.prune()
+	ip := clientIP(r)
+	if !s.limiter.allow("ip:"+ip, ipLimit, limitWindow) {
+		writeErr(w, http.StatusTooManyRequests, "尝试过于频繁，请几分钟后再试")
+		return
+	}
 	var c creds
 	if err := readJSON(r, &c); err != nil {
 		writeErr(w, http.StatusBadRequest, "请求格式错误")
 		return
 	}
-	u, err := s.st.UserByName(strings.TrimSpace(c.Username))
+	name := strings.TrimSpace(c.Username)
+	acctKey := "acct:" + name
+	// 账号配额在密码校验之前扣：否则攻击者可以用错误密码无限试探而不消耗配额。
+	// 不存在的账号同样占配额 —— 否则「哪些用户名存在」可以被无成本枚举。
+	if !s.limiter.allow(acctKey, accountLimit, limitWindow) {
+		writeErr(w, http.StatusTooManyRequests, "尝试过于频繁，请几分钟后再试")
+		return
+	}
+	u, err := s.st.UserByName(name)
 	if err != nil || !auth.CheckPassword(u.PwHash, c.Password) {
 		writeErr(w, http.StatusUnauthorized, "用户名或密码错误")
 		return
 	}
-	token, _ := auth.Sign(s.cfg.Secret, u.ID, u.Username, 90*24*time.Hour)
+	// 登录成功清空账号失败计数，避免用户被自己的历史手误锁住。
+	s.limiter.reset(acctKey)
+	token, _ := auth.Sign(s.cfg.Secret, u.ID, u.Username, u.TokenVer, 90*24*time.Hour)
 	s.setCookie(w, r, token)
 	writeJSON(w, http.StatusOK, map[string]any{"id": u.ID, "username": u.Username, "rev": u.Rev})
 }
@@ -227,6 +258,11 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	}
 	u, err := s.st.UserByID(claims.UID)
 	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"authenticated": false})
+		return
+	}
+	// 改过密码后旧令牌失效：前端据此回登录页，而不是带着废令牌继续同步。
+	if claims.Ver != u.TokenVer {
 		writeJSON(w, http.StatusOK, map[string]any{"authenticated": false})
 		return
 	}
@@ -260,6 +296,16 @@ func (s *Server) handlePassword(w http.ResponseWriter, r *http.Request) {
 	if err := s.st.UpdatePassword(u.ID, hash); err != nil {
 		writeErr(w, http.StatusInternalServerError, "服务器错误")
 		return
+	}
+	// UpdatePassword 已推进 token_ver：其他设备上的旧令牌立即失效。
+	// 当前会话换发新令牌，否则改完密码自己就被踢下线。
+	fresh, err := s.st.UserByID(u.ID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "服务器错误")
+		return
+	}
+	if token, err := auth.Sign(s.cfg.Secret, fresh.ID, fresh.Username, fresh.TokenVer, 90*24*time.Hour); err == nil {
+		s.setCookie(w, r, token)
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
@@ -302,22 +348,27 @@ func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"rev":      rev,
-		"accepted": res.Accepted,
-		"rejected": len(res.Rejected),
-		"invalid":  res.Invalid,
-		"changes":  changes,
-		"serverAt": time.Now().UnixMilli(),
+		"rev":         rev,
+		"accepted":    res.Accepted,
+		"rejected":    len(res.Rejected),
+		"invalid":     res.Invalid,
+		"invalidKeys": res.InvalidKeys,
+		"changes":     changes,
+		"serverAt":    time.Now().UnixMilli(),
 	})
 }
 
 // ---------- 导出 / 导入 ----------
 
 type backup struct {
-	Version    int             `json:"version"`
-	ExportedAt int64           `json:"exportedAt"`
-	Username   string          `json:"username"`
-	Entities   []store.Entity  `json:"entities"`
+	Version    int            `json:"version"`
+	ExportedAt int64          `json:"exportedAt"`
+	Username   string         `json:"username"`
+	Entities   []store.Entity `json:"entities"`
+	// Mode 导入语义："merge"（默认，只覆盖备份中存在的实体）或
+	// "replace"（把备份中不存在的实体一并删除，回到备份时点）。
+	// 缺省按 merge 处理，兼容本版本之前导出的备份文件。
+	Mode string `json:"mode,omitempty"`
 }
 
 func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
@@ -352,6 +403,23 @@ type nameData struct {
 	Name  string `json:"name"`
 	Label string `json:"label"`
 	Color string `json:"color"`
+}
+
+// csvCell 转义 CSV 公式注入。
+//
+// Excel / LibreOffice 会把 `=`、`+`、`-`、`@` 开头的单元格当公式执行，
+// 活动名、分类名、备注都是用户可控文本，`=cmd|'/c ...'!A0` 这类载荷可以直接落地。
+// 前置单引号是通用的中和方式：Excel 显示时去掉引号，公式不再求值。
+// CSV 只用于二次分析，不是恢复格式（恢复走 JSON），因此转义不会影响回灌。
+func csvCell(s string) string {
+	if s == "" {
+		return s
+	}
+	switch s[0] {
+	case '=', '+', '-', '@', '\t', '\r', '\n':
+		return "'" + s
+	}
+	return s
 }
 
 func (s *Server) exportCSV(w http.ResponseWriter, all []store.Entity, stamp string) {
@@ -394,14 +462,14 @@ func (s *Server) exportCSV(w http.ResponseWriter, all []store.Entity, stamp stri
 		}
 		mins := float64(rd.End-rd.Start) / 60000.0
 		_ = cw.Write([]string{
-			e.ID,
-			rd.Activity,
-			cats[rd.CategoryID],
-			strings.Join(tagNames, ";"),
+			csvCell(e.ID),
+			csvCell(rd.Activity),
+			csvCell(cats[rd.CategoryID]),
+			csvCell(strings.Join(tagNames, ";")),
 			time.UnixMilli(rd.Start).In(time.Local).Format("2006-01-02 15:04"),
 			time.UnixMilli(rd.End).In(time.Local).Format("2006-01-02 15:04"),
 			strconv.FormatFloat(mins, 'f', -1, 64),
-			rd.Note,
+			csvCell(rd.Note),
 		})
 	}
 	cw.Flush()
@@ -428,14 +496,36 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 			ID: e.ID, Kind: e.Kind, Data: e.Data, UpdatedAt: e.UpdatedAt, Deleted: e.Deleted,
 		})
 	}
-	// 过滤与计数都在 ForceImport 内部（acceptable 一处），这里不再预筛，
+	// 过滤与计数都在 importChanges 内部（acceptable 一处），这里不再预筛，
 	// 否则超长载荷会在第二处被静默丢弃，skipped 少报。
+	if b.Mode == "replace" {
+		// 替换恢复不可撤销：先留一份恢复前快照。快照失败就不做恢复 ——
+		// 没有安全网的破坏性操作宁可不执行，也不要把用户推到「已经删了但没处找」。
+		backupName := ""
+		if s.cfg.BackupDir != "" {
+			dst, berr := s.st.PreRestoreSnapshot(s.cfg.BackupDir, time.Now())
+			if berr != nil {
+				writeErr(w, http.StatusInternalServerError, "恢复前快照失败，已取消恢复: "+berr.Error())
+				return
+			}
+			backupName = filepath.Base(dst)
+		}
+		n, skipped, removed, err := s.st.ReplaceImport(u.ID, changes)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "导入失败: "+err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"imported": n, "skipped": skipped, "removed": removed, "backup": backupName,
+		})
+		return
+	}
 	n, skipped, err := s.st.ForceImport(u.ID, changes)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "导入失败: "+err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"imported": n, "skipped": skipped})
+	writeJSON(w, http.StatusOK, map[string]any{"imported": n, "skipped": skipped, "removed": 0})
 }
 
 // ---------- 静态资源 ----------
@@ -455,7 +545,13 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 	}
 	f, err := s.cfg.Static.Open(p)
 	if err != nil {
-		// SPA 路由兜底
+		// SPA 路由兜底只对「无扩展名的路径」生效。
+		// 对 /assets/*.js 之类返回 index.html 会让浏览器按 text/html 拒绝执行模块，
+		// 部署新版本后旧页面懒加载已删除的 chunk 直接白屏，且错误信息指向 MIME 而非 404。
+		if looksLikeAsset(p) {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
 		data, err2 := fs.ReadFile(s.cfg.Static, "index.html")
 		if err2 != nil {
 			http.Error(w, "frontend not built", http.StatusNotFound)
@@ -477,4 +573,11 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-cache")
 	}
 	http.FileServer(http.FS(s.cfg.Static)).ServeHTTP(w, r)
+}
+
+// looksLikeAsset 判断路径是否是静态资源请求（而不是 SPA 客户端路由）。
+// 判据是最后一段带扩展名：路由路径（/settings、/calendar）不带扩展名，
+// 资源路径（assets/index-abc.js、favicon.ico）一定带。
+func looksLikeAsset(p string) bool {
+	return path.Ext(path.Base(p)) != ""
 }

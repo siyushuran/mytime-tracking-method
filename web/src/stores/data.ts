@@ -2,9 +2,20 @@ import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { api, ApiError } from '../api'
 import { dirtyEntities, keyOf, loadAll, putEntity, putMany, getMeta, setMeta, clearLocal } from '../db'
-import type { Category, Entity, Kind, RecordData, Shortcut, Tag } from '../types'
-import { canonicalRecords, isValidRange, normalizeRange } from '../utils/record'
-import { MIN, calibrateOffset, fmtDuration, uid } from '../utils/time'
+import type {
+  Category,
+  DailyReview,
+  Entity,
+  Goal,
+  GoalPeriod,
+  Kind,
+  RecordData,
+  Shortcut,
+  Tag
+} from '../types'
+import { canonicalRecords, isValidRange, prepareRecord } from '../utils/record'
+import { keysToClear, nextStamp } from '../utils/sync'
+import { calibrateOffset, fmtDate, fmtDuration, startOfDay, uid } from '../utils/time'
 import { useToastStore } from './toast'
 
 export const useDataStore = defineStore('data', () => {
@@ -16,6 +27,8 @@ export const useDataStore = defineStore('data', () => {
   const syncError = ref('')
   const conflicts = ref(0)
   const invalidIds = ref<string[]>([]) // 最近一次同步中被服务端判定非法的记录 id
+  /** 最近一次同步中被服务端丢弃的非记录实体（`kind:id`），用于提示「有数据没能同步」。 */
+  const droppedKeys = ref<string[]>([])
   const serverOffset = ref(0) // 生效的时钟偏移；服务端不可信时为 0（改用本机时钟）
   const clockSkew = ref(0) // 服务端与本机的原始偏差，仅用于诊断与提示
   const clockSkewed = ref(false) // 服务端时钟是否被判为不可信
@@ -23,8 +36,20 @@ export const useDataStore = defineStore('data', () => {
 
   let timer: number | null = null
   let inFlight: Promise<void> | null = null
+  /** 后台同步循环只能装一次：登出后重新登录会再次调用 startAutoSync。 */
+  let autoSyncStarted = false
+  /**
+   * 本地状态代数。reset() 递增它，在途同步响应回来后据此丢弃结果 ——
+   * 否则登出/切账号之后，旧账号的响应会把数据写回已经清空的本地库。
+   */
+  let generation = 0
 
   const now = () => Date.now() + serverOffset.value
+
+  /** 单调时间戳：本地写入必须严格新于已知版本，否则时钟回拨会让删除/编辑被服务端判为旧版本。 */
+  function stampFor(key: string): number {
+    return nextStamp(now(), entities.value[key]?.updatedAt)
+  }
 
   function list<T>(kind: Kind): Entity<T>[] {
     return Object.values(entities.value).filter((e) => e.kind === kind && !e.deleted) as Entity<T>[]
@@ -67,12 +92,46 @@ export const useDataStore = defineStore('data', () => {
           ...e.data,
           label: str(e.data.label),
           activity: str(e.data.activity),
-          categoryId: str(e.data.categoryId)
+          categoryId: str(e.data.categoryId),
+          tagIds: Array.isArray(e.data.tagIds)
+            ? e.data.tagIds.filter((x: unknown): x is string => typeof x === 'string')
+            : [],
+          note: str(e.data.note),
+          ...(typeof e.data.minutes === 'number' && Number.isFinite(e.data.minutes) && e.data.minutes > 0
+            ? { minutes: Math.round(e.data.minutes) }
+            : {})
         }
       }))
       .sort((a, b) => (a.data.order ?? 0) - (b.data.order ?? 0))
   )
 
+  const goals = computed<Entity<Goal>[]>(() =>
+    list<Goal>('goal')
+      .filter((e) => isPlainData(e.data))
+      .map((e) => {
+        const p = e.data.period
+        const period: GoalPeriod = p === 'week' || p === 'month' ? p : 'day'
+        const minutes =
+          typeof e.data.minutes === 'number' && Number.isFinite(e.data.minutes) && e.data.minutes > 0
+            ? Math.round(e.data.minutes)
+            : 0
+        return { ...e, data: { categoryId: str(e.data.categoryId), period, minutes } }
+      })
+      .filter((e) => e.data.categoryId && e.data.minutes > 0)
+  )
+  /** 每日一句复盘（kind = note）：按本地自然日一条，id 稳定为 review-YYYY-MM-DD。 */
+  const reviews = computed<Entity<DailyReview>[]>(() =>
+    list<DailyReview>('note')
+      .filter((e) => isPlainData(e.data))
+      .map((e) => ({
+        ...e,
+        data: {
+          day: typeof e.data.day === 'number' && Number.isFinite(e.data.day) ? e.data.day : NaN,
+          text: str(e.data.text)
+        }
+      }))
+      .filter((e) => Number.isFinite(e.data.day) && e.data.text.trim() !== '')
+  )
   const categoryMap = computed(() => {
     const m: Record<string, Entity<Category>> = {}
     for (const c of categories.value) m[c.id] = c
@@ -85,7 +144,18 @@ export const useDataStore = defineStore('data', () => {
   })
   const dirtyCount = computed(() => Object.values(entities.value).filter((e) => e.dirty).length)
 
-  async function init() {
+  /**
+   * 载入本地缓存。
+   *
+   * uid 用于账号隔离：IndexedDB 是单库，登录另一个账号时必须先清空，
+   * 否则旧账号的实体会与新账号的数据 merge（服务端按 user_id 隔离，前端不会）。
+   * 同一账号重复登录则保留缓存 —— 未同步的离线数据不能因为重新登录而丢失。
+   */
+  async function init(uid?: number) {
+    const owner = await getMeta<number>('ownerUid')
+    if (uid !== undefined && owner !== undefined && owner !== uid) {
+      await clearLocal()
+    }
     const all = await loadAll()
     const map: Record<string, Entity> = {}
     for (const e of all) map[e.key] = e
@@ -96,18 +166,38 @@ export const useDataStore = defineStore('data', () => {
     clockSkew.value = (await getMeta<number>('clockSkew')) ?? 0
     clockSkewed.value = (await getMeta<boolean>('clockSkewed')) ?? false
     lastSyncAt.value = (await getMeta<number>('lastSyncAt')) ?? 0
+    if (uid !== undefined) await setMeta('ownerUid', uid)
     ready.value = true
   }
 
+  /**
+   * 卸载内存状态（登出 / 登录过期）。
+   *
+   * **不清空 IndexedDB**：未同步的离线数据必须留着，同一账号重新登录后继续同步。
+   * 换账号由 init(uid) 的 ownerUid 校验负责清库。递增 generation 让在途同步响应作废。
+   */
   async function reset() {
-    await clearLocal()
+    generation++
+    if (timer) {
+      window.clearTimeout(timer)
+      timer = null
+    }
     entities.value = {}
     lastRev.value = 0
     lastSyncAt.value = 0
     serverOffset.value = 0
     clockSkew.value = 0
     clockSkewed.value = false
+    invalidIds.value = []
+    droppedKeys.value = []
     ready.value = false
+  }
+
+  /** 从头重拉服务端数据，但保留本地未同步的修改。 */
+  async function fullResync() {
+    lastRev.value = 0
+    await setMeta('lastRev', 0)
+    await syncNow()
   }
 
   /**
@@ -116,19 +206,27 @@ export const useDataStore = defineStore('data', () => {
    * 但任何路径都绕不过这一关 —— 计时器入库、拆分、合并、快捷按钮都走 save。
    */
   function gateRecord(d: RecordData): RecordData {
-    if (!isValidRange(d?.start, d?.end)) {
-      throw new Error('记录起止时间无效：必须填写完整，且结束晚于开始')
-    }
-    const { start, end } = normalizeRange(d.start, d.end)
-    if (end - start < MIN) {
-      throw new Error('记录时长不足 1 分钟')
-    }
-    return { ...d, start, end }
+    return prepareRecord(d)
   }
 
   /** 规范化后的记录（显示、比较、合并都用它）；无效记录返回 undefined。 */
   function record(id: string): Entity<RecordData> | undefined {
     return records.value.find((r) => r.id === id)
+  }
+
+  /** 每日复盘的稳定 id：同一天在多端编辑落到同一实体，按 LWW 收敛。 */
+  function reviewIdFor(dayTs: number): string {
+    return `review-${fmtDate(dayTs)}`
+  }
+
+  /** 取某一天的复盘（不存在或已删除返回 undefined）。 */
+  function reviewOf(dayTs: number): Entity<DailyReview> | undefined {
+    const day = startOfDay(dayTs)
+    const id = reviewIdFor(day)
+    return (
+      reviews.value.find((e) => e.id === id) ||
+      reviews.value.find((e) => startOfDay(e.data.day) === day)
+    )
   }
 
   /** 原始记录，仅用于编辑时间异常的条目时回填待修正的值。 */
@@ -140,12 +238,13 @@ export const useDataStore = defineStore('data', () => {
   async function save<T>(kind: Kind, data: T, id?: string): Promise<Entity<T>> {
     const payload = kind === 'record' ? (gateRecord(data as unknown as RecordData) as unknown as T) : data
     const eid = id ?? uid()
+    const key = keyOf(kind, eid)
     const e: Entity<T> = {
-      key: keyOf(kind, eid),
+      key,
       id: eid,
       kind,
       data: payload,
-      updatedAt: now(),
+      updatedAt: stampFor(key),
       deleted: false,
       dirty: true
     }
@@ -155,14 +254,33 @@ export const useDataStore = defineStore('data', () => {
     return e
   }
 
-  /** 软删除：保留墓碑以便同步到其他设备。 */
-  async function remove(kind: Kind, id: string) {
+  /**
+   * 软删除：保留墓碑以便同步到其他设备。
+   * 返回被删实体供调用方做「撤销」；恢复走 restore()，会生成新的 updatedAt 并重新进同步队列。
+   */
+  async function remove(kind: Kind, id: string): Promise<Entity | undefined> {
     const key = keyOf(kind, id)
     const cur = entities.value[key]
-    if (!cur) return
-    const e: Entity = { ...cur, deleted: true, updatedAt: now(), dirty: true }
+    if (!cur) return undefined
+    const e: Entity = { ...cur, deleted: true, updatedAt: stampFor(key), dirty: true }
     entities.value[key] = e
     await putEntity(e)
+    scheduleSync()
+    return cur
+  }
+
+  /** 恢复被删除的实体（撤销删除）。可批量传入多个实体恢复。 */
+  async function restore(list: Entity | Entity[] | undefined): Promise<void> {
+    const items = Array.isArray(list) ? list : list ? [list] : []
+    if (!items.length) return
+    const out: Entity[] = []
+    for (const src of items) {
+      const key = keyOf(src.kind, src.id)
+      const e: Entity = { ...src, key, deleted: false, dirty: true, updatedAt: stampFor(key) }
+      entities.value[key] = e
+      out.push(e)
+    }
+    await putMany(out)
     scheduleSync()
   }
 
@@ -206,8 +324,13 @@ export const useDataStore = defineStore('data', () => {
     inFlight = (async () => {
       syncing.value = true
       syncError.value = ''
+      const gen = generation
+      // reset() 之后（登出/切账号）本次同步的所有结果都必须作废：
+      // 否则旧账号的响应会写回已清空的本地库，与新账号数据混在一起。
+      const stale = () => gen !== generation
       try {
         const pending = await dirtyEntities()
+        if (stale()) return
         const changes = pending.map((e) => ({
           id: e.id,
           kind: e.kind,
@@ -218,6 +341,7 @@ export const useDataStore = defineStore('data', () => {
         const t0 = Date.now()
         const res = await api.sync(lastRev.value, changes)
         const t1 = Date.now()
+        if (stale()) return
         // 时钟校准：补偿半个往返延迟；偏差超过 5 分钟则不信任服务端，改用本机时钟。
         // 否则 NAS 时钟错一天会让全部补记被 V4 拦死，或把未来时间当成过去。
         const cal = calibrateOffset(res.serverAt, t0, t1)
@@ -233,29 +357,44 @@ export const useDataStore = defineStore('data', () => {
           )
         }
         conflicts.value = res.rejected
-        // 服务端判定非法的记录会被清掉 dirty（否则每次同步都重推一遍永远被拒的载荷），
-        // 记录本身留在本地由 invalidRecords 呈现为「时间异常」。这里只在集合变化时
-        // 提示一次，避免 30s 轮询反复刷屏。
+        // 服务端判定非法的条目：回执必须落到具体 key，否则前端清 dirty 等于静默丢弃。
+        // 旧服务端只回传记录 id，这里按 record 兜底。
+        const invalidKeys = new Set(
+          res.invalidKeys?.length ? res.invalidKeys : (res.invalid || []).map((id) => keyOf('record', id))
+        )
         const invalid = res.invalid || []
         if (invalid.length && invalid.join() !== invalidIds.value.join()) {
           toast.show(`${invalid.length} 条记录时间异常，未能同步，请到时间线修正`, 'error', 5000)
         }
         invalidIds.value = invalid
+        // 非记录实体（分类/标签/快捷项）被服务端拒绝时同样不能静默：明确告知用户。
+        const dropped = [...invalidKeys].filter((k) => !k.startsWith('record:'))
+        if (dropped.length && dropped.join() !== droppedKeys.value.join()) {
+          toast.show(`${dropped.length} 条分类/标签/快捷项数据格式异常，未能同步（本地已保留）`, 'error', 6000)
+        }
+        droppedKeys.value = dropped
+
         await mergeIncoming(res.changes)
-        // 已确认写入的清 dirty。服务端判定非法的记录也要清 dirty，
-        // 否则每次同步都会重推一遍永远被拒的载荷；记录本身留在本地，
-        // 由 invalidRecords 呈现为「时间异常」引导用户修正。
-        const acceptedKeys = new Set(pending.map((e) => e.key))
+        if (stale()) return
+        // 清 dirty 的判定收敛在 keysToClear（纯函数，有单测）：
+        //   - 服务端既没回传该实体也没判它非法 → 无回执，保留 dirty 等下次重推；
+        //   - 同步期间用户又改了同一实体 → 版本已变，保留 dirty，否则新修改永不再推（丢更新）；
+        //   - 被判非法 → 清 dirty，避免每轮重推同一个注定被拒的载荷；数据留在本地由界面引导修正。
+        const acked = new Set(res.changes.map((c) => keyOf(c.kind, c.id)))
+        const toClear = keysToClear(
+          pending.map((e) => ({ key: e.key, updatedAt: e.updatedAt })),
+          (k) => entities.value[k],
+          acked,
+          invalidKeys
+        )
         const clears: Entity[] = []
-        for (const k of acceptedKeys) {
-          const cur = entities.value[k]
-          if (cur && cur.dirty && !res.changes.some((c) => keyOf(c.kind, c.id) === k && c.updatedAt > cur.updatedAt)) {
-            const e = { ...cur, dirty: false }
-            entities.value[k] = e
-            clears.push(e)
-          }
+        for (const k of toClear) {
+          const e = { ...entities.value[k], dirty: false }
+          entities.value[k] = e
+          clears.push(e)
         }
         if (clears.length) await putMany(clears)
+        if (stale()) return
         lastRev.value = res.rev
         lastSyncAt.value = Date.now()
         await setMeta('lastRev', res.rev)
@@ -278,8 +417,10 @@ export const useDataStore = defineStore('data', () => {
     return inFlight
   }
 
-  /** 启动后台同步循环：在线事件 / 回到前台 / 定时 30s。 */
+  /** 启动后台同步循环：在线事件 / 回到前台 / 定时 30s。重复调用只生效一次。 */
   function startAutoSync() {
+    if (autoSyncStarted) return
+    autoSyncStarted = true
     window.addEventListener('online', () => void syncNow())
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible') void syncNow()
@@ -296,6 +437,8 @@ export const useDataStore = defineStore('data', () => {
     records,
     invalidRecords,
     shortcuts,
+    goals,
+    reviews,
     categoryMap,
     tagMap,
     dirtyCount,
@@ -305,16 +448,21 @@ export const useDataStore = defineStore('data', () => {
     syncError,
     conflicts,
     invalidIds,
+    droppedKeys,
     serverOffset,
     clockSkew,
     clockSkewed,
     ready,
     record,
     rawRecord,
+    reviewIdFor,
+    reviewOf,
     init,
     reset,
+    fullResync,
     save,
     remove,
+    restore,
     syncNow,
     scheduleSync,
     startAutoSync

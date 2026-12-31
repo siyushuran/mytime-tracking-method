@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import Icon from '../components/Icon.vue'
 import CategoryManager from '../components/CategoryManager.vue'
+import GoalManager from '../components/GoalManager.vue'
 import TagManager from '../components/TagManager.vue'
 import ShortcutManager from '../components/ShortcutManager.vue'
 import BackupPanel from '../components/BackupPanel.vue'
@@ -45,7 +46,18 @@ async function changePassword() {
 }
 
 async function doLogout() {
-  if (!confirm('退出登录？本地缓存会清空，登录后会重新同步。')) return
+  // 退出会卸载本地状态。先尝试把未同步的修改推上去，推不上去必须如实告知 ——
+  // 旧文案「登录后会重新同步」是错的：未同步的修改只会留在本机，换账号登录就被清掉。
+  if (data.dirtyCount > 0) {
+    await data.syncNow()
+    if (data.dirtyCount > 0) {
+      const ok = confirm(
+        `还有 ${data.dirtyCount} 条修改没同步到服务器（${data.syncError || '当前无法连接'}）。\n\n` +
+          '退出后这些修改只保留在本机：用同一账号重新登录可以继续同步，用其他账号登录会被清除。\n\n确定退出吗？'
+      )
+      if (!ok) return
+    }
+  }
   await auth.logout()
   await data.reset()
   router.push('/login')
@@ -63,6 +75,7 @@ async function manualSync() {
     <h1 class="text-lg font-medium">设置</h1>
 
     <CategoryManager />
+    <GoalManager />
     <ShortcutManager />
     <TagManager />
     <BackupPanel />

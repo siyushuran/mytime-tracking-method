@@ -49,7 +49,7 @@ export const api = {
   sync: (since: number, changes: unknown[]) =>
     request<SyncResponse>('/api/sync', { method: 'POST', body: JSON.stringify({ since, changes }) }),
   importBackup: (payload: unknown) =>
-    request<{ imported: number; skipped?: number }>('/api/import', {
+    request<{ imported: number; skipped?: number; removed?: number; backup?: string }>('/api/import', {
       method: 'POST',
       body: JSON.stringify(payload)
     })
